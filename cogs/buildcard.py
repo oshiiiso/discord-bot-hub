@@ -21,6 +21,8 @@ from games.genshin.catalog import (
     valid_set_id,
 )
 from logging_config import get_logger
+from config import BUILDCARD_ADMIN_ROLE_IDS
+from hub_permissions import feature_admin_gate, feature_debug_gate
 from replies import defer_ephemeral, edit_original, send_ephemeral
 from services.card_history import CardHistoryStore, HistoryEntry
 from services.card_renderer import render_build_card
@@ -28,11 +30,13 @@ from services.channels import is_bot_channel
 from services.character_check import collect_rows, format_report, note_rows, problem_rows
 from services.character_learn import learn_new_characters
 from services.preview_card import dummy_avatar, dummy_weapons_for, preview_targets
+from services import flex_share
 from services.copy import t
 from services.enka_client import EnkaAvatar, EnkaClient, EnkaError, EnkaShowcase
 from services.session_store import SessionStore, UidSession
 from ui.guide_embed import formula_embed, guide_embed, is_guide_message
 from ui.history_view import HistoryStartView
+from ui.public_card_view import FlexShareButton, PublicCardView
 from ui.start_view import StartCardView, UidModal
 from ui.uid_view import UidPickView
 
@@ -43,6 +47,21 @@ class BuildCog(commands.Cog):
     """UID からビルドカード。"""
 
     buildcard = app_commands.Group(name="buildcard", description="原神のビルドカード")
+    char = app_commands.Group(
+        name="char",
+        description="キャラ表の登録",
+        parent=buildcard,
+    )
+    artifact_set = app_commands.Group(
+        name="set",
+        description="聖遺物セット表の登録",
+        parent=buildcard,
+    )
+    debug = app_commands.Group(
+        name="debug",
+        description="検証用（HUB_ALLOW_DEBUG=1 が必要）",
+        parent=buildcard,
+    )
 
     def __init__(self, bot: commands.Bot) -> None:
         self.bot = bot
@@ -53,6 +72,7 @@ class BuildCog(commands.Cog):
 
     async def cog_load(self) -> None:
         self.bot.add_view(StartCardView())
+        self.bot.add_dynamic_items(FlexShareButton)
         if CHARACTER_LEARN_HOURS > 0:
             self.learn_characters.change_interval(hours=CHARACTER_LEARN_HOURS)
             self.learn_characters.start()
@@ -92,47 +112,41 @@ class BuildCog(commands.Cog):
             return False
         return True
 
-    @buildcard.command(name="setup", description=msg.MSG_03)
-    @app_commands.checks.has_permissions(manage_messages=True)
-    async def setup_cmd(self, interaction: discord.Interaction) -> None:
-        if not await defer_ephemeral(interaction):
-            return
+    async def install_hub_panel(self, guild: discord.Guild):
+        """`/hub setup` および `/buildcard setup` 本体。"""
+        from bot_perms import (
+            SEND_EMBED_PANEL,
+            format_perm_labels,
+            missing_channel_perm_labels,
+        )
+        from hub.panel_setup import SetupResult
+
         if self.bot.user is None:
-            await send_ephemeral(interaction, t(msg.ERR_12))
-            return
+            return SetupResult("buildcard", False, "Bot 未準備")
         if CHANNEL_ID == 0:
-            await send_ephemeral(interaction, t(msg.ERR_05))
-            return
-        channel = interaction.client.get_channel(CHANNEL_ID)
+            return SetupResult("buildcard", False, "BUILDCARD_CHANNEL_ID 未設定")
+        channel = self.bot.get_channel(CHANNEL_ID)
         if channel is None:
             try:
-                channel = await interaction.client.fetch_channel(CHANNEL_ID)
+                channel = await self.bot.fetch_channel(CHANNEL_ID)
             except discord.HTTPException as e:
-                logger.warning("対象チャンネルを取得できませんでした channel=%s err=%s", CHANNEL_ID, e)
-                await send_ephemeral(interaction, t(msg.ERR_19))
-                return
+                logger.warning(
+                    "対象チャンネルを取得できませんでした channel=%s err=%s", CHANNEL_ID, e
+                )
+                return SetupResult("buildcard", False, "CH取得失敗")
         if not isinstance(channel, discord.TextChannel):
-            await send_ephemeral(interaction, t(msg.ERR_19))
-            return
-
-        me = channel.guild.me if channel.guild is not None else None
-        if me is None:
-            await send_ephemeral(interaction, t(msg.ERR_06))
-            return
-        perms = channel.permissions_for(me)
-        missing: list[str] = []
-        if not perms.view_channel:
-            missing.append(t(msg.MSG_10))
-        if not perms.send_messages:
-            missing.append(t(msg.MSG_11))
-        if not perms.embed_links:
-            missing.append(t(msg.MSG_12))
-        if not perms.read_message_history:
-            missing.append(t(msg.MSG_13))
+            return SetupResult("buildcard", False, "テキストCHではない")
+        if channel.guild is None or channel.guild.id != guild.id:
+            return SetupResult("buildcard", False, "ギルド不一致")
+        missing = missing_channel_perm_labels(channel, *SEND_EMBED_PANEL)
         if missing:
-            await send_ephemeral(interaction, t(msg.ERR_08, perms="、".join(missing)))
-            return
+            return SetupResult(
+                "buildcard",
+                False,
+                f"権限不足 {format_perm_labels(missing)}（`BC-SETUP-PERM-01`）",
+            )
 
+        removed_ids: set[int] = set()
         try:
             pins = await channel.pins()
         except discord.HTTPException as e:
@@ -140,6 +154,7 @@ class BuildCog(commands.Cog):
             pins = []
         for pinned in pins:
             if is_guide_message(pinned, self.bot.user.id):
+                removed_ids.add(pinned.id)
                 try:
                     await pinned.unpin()
                 except discord.HTTPException:
@@ -148,42 +163,60 @@ class BuildCog(commands.Cog):
                     await pinned.delete()
                 except discord.HTTPException:
                     pass
+        try:
+            async for old in channel.history(limit=40):
+                if old.id in removed_ids:
+                    continue
+                if is_guide_message(old, self.bot.user.id):
+                    try:
+                        await old.delete()
+                    except discord.HTTPException:
+                        pass
+        except discord.HTTPException:
+            logger.warning("旧案内掃除の履歴取得に失敗しました channel=%s", CHANNEL_ID)
 
         try:
-            sent = await channel.send(embed=guide_embed(), view=StartCardView())
+            await channel.send(embed=guide_embed(), view=StartCardView())
         except discord.HTTPException as e:
             logger.warning("案内の投稿に失敗しました channel=%s err=%s", CHANNEL_ID, e)
-            await send_ephemeral(interaction, t(msg.ERR_06))
-            return
+            return SetupResult("buildcard", False, "投稿失敗")
+        return SetupResult("buildcard", True, f"#{channel.name}")
 
-        if not perms.manage_messages:
-            await send_ephemeral(interaction, t(msg.ERR_07))
+    @buildcard.command(name="setup", description=msg.MSG_03)
+    async def setup_cmd(self, interaction: discord.Interaction) -> None:
+        if not await feature_admin_gate(interaction, BUILDCARD_ADMIN_ROLE_IDS):
             return
-        try:
-            await sent.pin()
-        except discord.HTTPException as e:
-            logger.warning("案内のピン留めに失敗しました channel=%s err=%s", CHANNEL_ID, e)
-            await send_ephemeral(interaction, t(msg.ERR_07))
+        if not await defer_ephemeral(interaction):
             return
-        await send_ephemeral(interaction, t(msg.MSG_14))
+        guild = interaction.guild
+        if guild is None:
+            await send_ephemeral(interaction, t(msg.ERR_12), persist=True)
+            return
+        result = await self.install_hub_panel(guild)
+        if result.ok:
+            await send_ephemeral(interaction, t(msg.ADM_SETUP_OK))
+        else:
+            await send_ephemeral(interaction, t(msg.ERR_06), persist=True)
 
     @buildcard.command(name="reload", description=msg.MSG_08)
-    @app_commands.checks.has_permissions(manage_messages=True)
     async def reload_cmd(self, interaction: discord.Interaction) -> None:
+        if not await feature_admin_gate(interaction, BUILDCARD_ADMIN_ROLE_IDS):
+            return
         if not await defer_ephemeral(interaction):
             return
         try:
             await self.enka.refresh_store()
             refresh_catalog()
         except Exception:
-            logger.exception("Enka のキャラ辞書の取り直しに失敗しました")
+            logger.exception("Enka のキャラ辞書の取り直しに失敗しました code=BC-STORE-01")
             await send_ephemeral(interaction, t(msg.ERR_09))
             return
-        await send_ephemeral(interaction, t(msg.MSG_09))
+        await send_ephemeral(interaction, t(msg.ADM_RELOAD_OK))
 
     @buildcard.command(name="check", description=msg.MSG_45)
-    @app_commands.checks.has_permissions(manage_messages=True)
     async def check_cmd(self, interaction: discord.Interaction) -> None:
+        if not await feature_admin_gate(interaction, BUILDCARD_ADMIN_ROLE_IDS):
+            return
         if not await defer_ephemeral(interaction):
             return
         try:
@@ -191,8 +224,8 @@ class BuildCog(commands.Cog):
             refresh_catalog()
             rows = collect_rows(self.enka)
         except Exception:
-            logger.exception("全キャラ確認に失敗しました")
-            await send_ephemeral(interaction, t(msg.ERR_09))
+            logger.exception("全キャラ確認に失敗しました code=BC-CHECK-01")
+            await send_ephemeral(interaction, t(msg.ERR_CHECK))
             return
         text = format_report(rows)
         if len(text) > 1900:
@@ -206,8 +239,9 @@ class BuildCog(commands.Cog):
 
     @buildcard.command(name="preview", description=msg.MSG_77)
     @app_commands.describe(name=msg.MSG_78)
-    @app_commands.checks.has_permissions(manage_messages=True)
     async def preview_cmd(self, interaction: discord.Interaction, name: str) -> None:
+        if not await feature_admin_gate(interaction, BUILDCARD_ADMIN_ROLE_IDS):
+            return
         if not await defer_ephemeral(interaction):
             return
         game = GenshinGame()
@@ -224,11 +258,11 @@ class BuildCog(commands.Cog):
             build = character.builds[0] if character.builds else None
             png = await self._render_avatar_png(avatar, build) if avatar and build else None
         except Exception:
-            logger.exception("カード見本の生成に失敗しました")
-            await send_ephemeral(interaction, t(msg.ERR_13))
+            logger.exception("カード見本の生成に失敗しました code=BC-PREV-01")
+            await send_ephemeral(interaction, t(msg.ERR_PREV))
             return
         if png is None:
-            await send_ephemeral(interaction, t(msg.ERR_13))
+            await send_ephemeral(interaction, t(msg.ERR_PREV))
             return
         await send_ephemeral(
             interaction,
@@ -236,9 +270,10 @@ class BuildCog(commands.Cog):
             file=discord.File(BytesIO(png), filename=f"preview-{character.id}.png"),
         )
 
-    @buildcard.command(name="previewall", description=msg.MSG_82)
-    @app_commands.checks.has_permissions(manage_messages=True)
-    async def previewall_cmd(self, interaction: discord.Interaction) -> None:
+    @debug.command(name="previewall", description=msg.MSG_82)
+    async def debug_previewall_cmd(self, interaction: discord.Interaction) -> None:
+        if not await feature_debug_gate(interaction, BUILDCARD_ADMIN_ROLE_IDS):
+            return
         if not await self._require_channel(interaction):
             return
         if self._preview_all_lock.locked():
@@ -254,17 +289,17 @@ class BuildCog(commands.Cog):
             await self.enka.ensure_store()
             refresh_catalog()
         except Exception:
-            logger.exception("全員見本の準備に失敗しました")
-            await send_ephemeral(interaction, t(msg.ERR_13))
+            logger.exception("全員見本の準備に失敗しました code=BC-PREV-01")
+            await send_ephemeral(interaction, t(msg.ERR_PREV))
             return
         targets = preview_targets()
         total = len(targets)
         if total == 0:
-            await send_ephemeral(interaction, t(msg.ERR_13))
+            await send_ephemeral(interaction, t(msg.ERR_PREV))
             return
         channel = self._public_channel(interaction)
         if channel is None:
-            await send_ephemeral(interaction, t(msg.ERR_13))
+            await send_ephemeral(interaction, t(msg.ERR_PREV))
             return
         try:
             starter = await channel.send(t(msg.MSG_83, count=total))
@@ -274,8 +309,8 @@ class BuildCog(commands.Cog):
             except discord.HTTPException:
                 logger.warning("全員見本のスレッドを作れなかった。チャンネルに出します")
         except discord.HTTPException:
-            logger.exception("全員見本の投稿先を用意できませんでした")
-            await send_ephemeral(interaction, t(msg.ERR_13))
+            logger.exception("全員見本の投稿先を用意できませんでした code=BC-PREV-01")
+            await send_ephemeral(interaction, t(msg.ERR_PREV))
             return
         await send_ephemeral(
             interaction,
@@ -339,7 +374,7 @@ class BuildCog(commands.Cog):
             pass
         await edit_original(interaction, content=summary[:1900], persist=True)
 
-    @buildcard.command(name="addchar", description=msg.MSG_58)
+    @char.command(name="add", description=msg.MSG_58)
     @app_commands.rename(enka="number")
     @app_commands.describe(
         name=msg.MSG_60,
@@ -350,14 +385,15 @@ class BuildCog(commands.Cog):
     )
     @app_commands.choices(
         element=[
-            app_commands.Choice(name=label, value=key) for key, label in msg.MSG_ELEM.items()
+            app_commands.Choice(name=f"{key} {label}", value=key)
+            for key, label in msg.MSG_ELEM.items()
         ],
         scale=[
-            app_commands.Choice(name=label, value=key) for key, label in msg.MSG_SCALE.items()
+            app_commands.Choice(name=f"{key} {label}", value=key)
+            for key, label in msg.MSG_SCALE.items()
         ],
     )
-    @app_commands.checks.has_permissions(manage_messages=True)
-    async def addchar_cmd(
+    async def char_add_cmd(
         self,
         interaction: discord.Interaction,
         name: str,
@@ -366,6 +402,8 @@ class BuildCog(commands.Cog):
         scale: str,
         aliases: str = "",
     ) -> None:
+        if not await feature_admin_gate(interaction, BUILDCARD_ADMIN_ROLE_IDS):
+            return
         if not await defer_ephemeral(interaction):
             return
         digits = "".join(c for c in enka if c.isdigit())
@@ -396,16 +434,17 @@ class BuildCog(commands.Cog):
             t(msg.MSG_66, name=character.name_ja, scale=msg.MSG_SCALE.get(scale, scale)),
         )
 
-    @buildcard.command(name="addset", description=msg.MSG_59)
+    @artifact_set.command(name="add", description=msg.MSG_59)
     @app_commands.describe(name=msg.MSG_60, set_id=msg.MSG_65, aliases=msg.MSG_64)
-    @app_commands.checks.has_permissions(manage_messages=True)
-    async def addset_cmd(
+    async def set_add_cmd(
         self,
         interaction: discord.Interaction,
         name: str,
         set_id: str,
         aliases: str = "",
     ) -> None:
+        if not await feature_admin_gate(interaction, BUILDCARD_ADMIN_ROLE_IDS):
+            return
         if not await defer_ephemeral(interaction):
             return
         name_ja = name.strip()
@@ -608,18 +647,32 @@ class BuildCog(commands.Cog):
         if channel is None:
             await edit_original(interaction, content=t(msg.ERR_13), view=None)
             return
+        from bot_perms import SEND_FILE, ensure_channel_perms
+
+        if not await ensure_channel_perms(
+            interaction,
+            channel,
+            *SEND_FILE,
+            code="BC-POST-PERM-01",
+            audience="user",
+        ):
+            return
         file = discord.File(fp=BytesIO(png), filename="build.png")
-        headline = t(msg.MSG_33, nickname=session.nickname, character=avatar.name_ja)
+        view = PublicCardView(
+            session.user_id,
+            poster=interaction.user.display_name,
+            nickname=session.nickname or "-",
+            character=avatar.name_ja,
+            filename=file.filename,
+        )
         try:
-            await channel.send(
-                content=f"{headline}\n{t(msg.MSG_02)}",
-                file=file,
-                view=StartCardView(),
-            )
+            # Components V2: content 不可。文言→画像→文言→ボタンは LayoutView
+            sent = await channel.send(view=view, file=file)
         except discord.HTTPException:
             logger.warning("カードの投稿に失敗しました channel=%s", channel.id)
             await edit_original(interaction, content=t(msg.ERR_13), view=None)
             return
+        flex_share.remember_card_png(sent.id, png, filename=file.filename or "build.png")
         self._remember_history(session.user_id, session, avatar)
         session.reset_pick()
         await edit_original(

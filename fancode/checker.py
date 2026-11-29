@@ -10,34 +10,29 @@ from .storage import (
     save_message_id,
     sent_codes_exists,
     save_codes_data,
+    load_codes_data,
     save_last_check,
     append_history,
 )
 from .scraper import fetch_latest_codes
 from .embeds import create_list_embed
-from .addition_notices import register_addition_notice
+from .freshness import merge_first_seen
 
 
 def _post_permission_warning(channel, game_name: str) -> str | None:
-    """投稿できない理由。問題なければ None。"""
-    guild = getattr(channel, "guild", None)
-    me = getattr(guild, "me", None) if guild is not None else None
-    if me is None:
-        return None
-    perms = channel.permissions_for(me)
-    missing: list[str] = []
-    if not perms.view_channel:
-        missing.append("チャンネルを見る")
-    if not perms.send_messages:
-        missing.append("メッセージを送信")
-    if not perms.embed_links:
-        missing.append("埋め込みリンク")
+    """投稿できない理由。問題なければ None（定期実行はログ向け）。"""
+    from bot_perms import format_perm_labels, missing_channel_perm_labels
+
+    missing = missing_channel_perm_labels(
+        channel, "view_channel", "send_messages", "embed_links"
+    )
     if not missing:
         return None
     name = getattr(channel, "name", str(getattr(channel, "id", "?")))
     return (
         f"[警告] {game_name} の #{name} に投稿できない。"
-        f"チャンネル（または親カテゴリ）の権限で Bot に「{' / '.join(missing)}」を付けてね"
+        f"チャンネル（または親カテゴリ）の権限で Bot に「{format_perm_labels(missing)}」を付けてね"
+        f"（`FC-PERM-01`）"
     )
 
 
@@ -101,11 +96,18 @@ async def run_check_all_games(bot):
                         append_history(key, "removed", removed_codes)
 
             # 一覧の固定メッセージは、変更の有無に関わらず毎回編集して
-            # 「最終確認」時刻を更新する。
-            save_codes_data(key, current_codes)
+            # 「最終確認」時刻を更新する。first_seen は追加／再登場時に付与。
+            previous_data = load_codes_data(key)
+            codes_for_embed = merge_first_seen(
+                previous_data,
+                current_codes,
+                added_codes=added_codes,
+                stamp_new=not is_first_run,
+            )
+            save_codes_data(key, codes_for_embed)
             save_last_check(key)
             fixed_msg_id = load_message_id(key)
-            embed = create_list_embed(config["name"], current_codes, config)
+            embed = create_list_embed(config["name"], codes_for_embed, config)
 
             try:
                 if fixed_msg_id:
@@ -124,14 +126,6 @@ async def run_check_all_games(bot):
                     msg = await channel.send(embed=embed)
                     save_message_id(key, msg.id)
                     info_log(f"【{config['name']}】新しく一覧メッセージを投稿しました。")
-
-                # コードが追加された場合のみ、別途お知らせメッセージを投稿する(3日後に自動削除)
-                if not is_first_run and added_codes:
-                    code_str = ", ".join(f"`{c}`" for c in added_codes)
-                    notice = await channel.send(
-                        f"🎉 【{config['name']}】新しい交換コードが追加されました：{code_str}",
-                    )
-                    register_addition_notice(bot, notice)
             except discord.Forbidden:
                 info_log(
                     f"[警告] {config['name']} のチャンネルに投稿する権限がないよ。"

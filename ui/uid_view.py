@@ -9,7 +9,7 @@ import discord
 import messages as msg
 from config import VIEW_TIMEOUT_SECONDS
 from logging_config import get_logger
-from replies import send_ephemeral
+from replies import ack_component, send_ephemeral
 from services.copy import t
 from services.session_store import UidSession
 
@@ -20,6 +20,7 @@ if TYPE_CHECKING:
 
 PAGE_SIZE = 25
 _SELECT_LABEL_MAX = 100
+# ephemeral の付け替え View は custom_id を付けない（固定 ID だと衝突して無応答になる）
 
 
 def _select_label(text: str) -> str:
@@ -89,11 +90,18 @@ class UidPickView(discord.ui.View):
 
 class _AvatarSelect(discord.ui.Select):
     def __init__(self, parent: UidPickView, options: list[discord.SelectOption], placeholder: str) -> None:
-        super().__init__(placeholder=placeholder, options=options, min_values=1, max_values=1)
+        super().__init__(
+            placeholder=placeholder,
+            options=options,
+            min_values=1,
+            max_values=1,
+        )
         self.parent_view = parent
 
     async def callback(self, interaction: discord.Interaction) -> None:
         if not await self.parent_view._ensure_owner(interaction):
+            return
+        if not await ack_component(interaction):
             return
         session = self.parent_view.session()
         if session is None:
@@ -110,18 +118,25 @@ class _AvatarSelect(discord.ui.Select):
         else:
             content = t(msg.MSG_32, nickname=session.nickname, character=avatar.name_ja)
         try:
-            await interaction.response.edit_message(content=content, view=self.parent_view)
+            await interaction.edit_original_response(content=content, view=self.parent_view)
         except discord.HTTPException:
             logger.warning("キャラ選択の更新に失敗しました")
 
 
 class _UidBuildSelect(discord.ui.Select):
     def __init__(self, parent: UidPickView, options: list[discord.SelectOption], placeholder: str) -> None:
-        super().__init__(placeholder=placeholder, options=options, min_values=1, max_values=1)
+        super().__init__(
+            placeholder=placeholder,
+            options=options,
+            min_values=1,
+            max_values=1,
+        )
         self.parent_view = parent
 
     async def callback(self, interaction: discord.Interaction) -> None:
         if not await self.parent_view._ensure_owner(interaction):
+            return
+        if not await ack_component(interaction):
             return
         session = self.parent_view.session()
         if session is None:
@@ -130,7 +145,7 @@ class _UidBuildSelect(discord.ui.Select):
         avatar = session.selected_avatar()
         name = avatar.name_ja if avatar else ""
         try:
-            await interaction.response.edit_message(
+            await interaction.edit_original_response(
                 content=t(msg.MSG_32, nickname=session.nickname, character=name),
                 view=self.parent_view,
             )
@@ -140,7 +155,10 @@ class _UidBuildSelect(discord.ui.Select):
 
 class _PublishButton(discord.ui.Button):
     def __init__(self, parent: UidPickView) -> None:
-        super().__init__(label=t(msg.MSG_74), style=discord.ButtonStyle.primary)
+        super().__init__(
+            label=t(msg.MSG_74),
+            style=discord.ButtonStyle.primary,
+        )
         self.parent_view = parent
 
     async def callback(self, interaction: discord.Interaction) -> None:
@@ -159,7 +177,10 @@ class _PublishButton(discord.ui.Button):
 
 class _RefreshButton(discord.ui.Button):
     def __init__(self, parent: UidPickView) -> None:
-        super().__init__(label=t(msg.MSG_55), style=discord.ButtonStyle.secondary)
+        super().__init__(
+            label=t(msg.MSG_55),
+            style=discord.ButtonStyle.secondary,
+        )
         self.parent_view = parent
 
     async def callback(self, interaction: discord.Interaction) -> None:

@@ -147,7 +147,7 @@ def upsert_learned(
     aliases: list[str],
     sets_preferred: list[str] | None = None,
 ) -> CharacterInfo:
-    """図鑑から覚えた子。/addchar の extras より下、本表より上。"""
+    """図鑑から覚えた子。/buildcard char add の extras より下、本表より上。"""
     rows = [c for c in load_learned() if str(c.get("enka_id")) != enka_id]
     row = {
         "id": _id_from_aliases(enka_id, aliases),

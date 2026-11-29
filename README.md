@@ -1,6 +1,6 @@
 # Discord Bot - おしーそBot（hub）
 
-交換コード通知・原神ビルドカード・募集 VC を1プロセスにまとめた Bot（Python + discord.py）
+交換コード通知・原神ビルドカード・募集（VC／テキスト）を1プロセスにまとめた Bot（Python + discord.py）
 
 個人・身内利用向けに開発した Bot です。ソースは公開しています。**不特定多数向けの配布・運用は想定していません**が、ソースの使い方は基本的に自由です。自分のサーバーで動かしたい場合は、[Issues](https://github.com/oshiiiso/discord-bot-hub/issues) か連絡をもらえればセットアップを補助します。
 
@@ -9,12 +9,14 @@ Discord 上の表示名は `おしーそBot`。TikTok 監視と AutoMuteUs は�
 - リポジトリ: https://github.com/oshiiiso/discord-bot-hub
 - 不具合・要望: [Issues](https://github.com/oshiiiso/discord-bot-hub/issues)
 - 使い方: [docs/USER.md](docs/USER.md)
+- 本番反映（VPS）: [docs/DEPLOY.md](docs/DEPLOY.md)
+
 
 ## 機能概要
 
 - **FanCode** … HoYoverse 系ゲームの交換コードを Wiki から取得し、固定メッセージで通知（`/fancode`）
 - **BuildCard** … 原神 UID から聖遺物スコア入りビルドカード（`/buildcard`）
-- **VC マネージャ** … 部屋作成パネルから、自由作成カテゴリに募集 VC を出す（`/vc`）
+- **募集** … パネルから VC 付き／募集のみを出し、共通ボードに投稿（`/recruit`）
 
 ## ディレクトリ構成
 
@@ -26,10 +28,14 @@ logging_config.py       # ログ設定
 cogs/                   # スラッシュコマンド（機能ごと）
 fancode/                # 交換コード取得・保存
 games/ / services/ / ui/  # ビルドカード
-vc_manager/             # 一時 VC
+recruit/                # 募集（VC付き／募集のみ）。Cog は cogs/recruit.py。custom_id は vc:* 互換
+
+
 messages.py             # ビルドカードのユーザー向け文言
 data/genshin/           # キャラ・セット表
-docs/USER.md            # セットアップ・運用ガイド
+docs/USER.md            # メンバー向け操作の正本（セットアップ含む）
+docs/DEPLOY.md          # 本番（VPS）反映手順
+
 storage/                # 実行時キャッシュ（.gitignore）
 logs/                   # ログ（.gitignore）
 tests/                  # 回帰テスト
@@ -56,13 +62,15 @@ python main.py
 | `GENSHIN_CHANNEL_ID` 等 | 交換コード通知チャンネル | — |
 | `CHECK_INTERVAL_HOURS` | コード自動チェック間隔（時間） | `1` |
 | `BUILDCARD_CHANNEL_ID` | ビルドカード用テキストチャンネル | — |
-| `VC_PANEL_CHANNEL_ID` | 部屋作成パネルを置くテキストチャンネル | 未設定なら `/vc panel` を実行したチャンネル |
-| `VC_RECRUIT_CHANNEL_ID` | 募集埋め込みを出すテキストチャンネル | — |
+| `VC_PANEL_CHANNEL_ID` | 募集パネルを置くテキストチャンネル | 未設定なら `/recruit panel` を実行したチャンネル |
+| `VC_RECRUIT_CHANNEL_ID` | その他用 `#募集ボード`（フォールバック） | — |
+| `VC_RECRUIT_OTHER_CHANNEL_ID` | その他専用（空なら上にフォールバック） | — |
+| `VC_RECRUIT_CHANNELS` | （未使用・将来用）ゲーム別募集CHマップ。当面は共通ボードのみ | — |
 | `VC_CREATE_CATEGORY_ID` | 自由作成 VC を置くカテゴリ | — |
-| `VC_EMPTY_GRACE_SECONDS` | 一度入ったあと 0人になってから部屋を消すまでの秒数 | `10` |
+| `VC_EMPTY_GRACE_SECONDS` | 一度入ったあと人間0人（Botのみ含む）になってから部屋を消すまでの秒数 | `10` |
 | `VC_VACANT_TIMEOUT_SECONDS` | 誰も入らない部屋を消すまでの秒数 | `300` |
 | `VC_CREATE_COOLDOWN_SECONDS` | 同一ユーザーの部屋作成間隔 | `30` |
-| `EPHEMERAL_DELETE_SECONDS` | コマンド等の短い確認を消すまでの秒数 | `5` |
+| `EPHEMERAL_DELETE_SECONDS` | コマンド等の短い確認を消すまでの秒数 | `10` |
 | `LOG_LEVEL` | DEBUG / INFO / WARNING / ERROR | `INFO` |
 | `LOG_RETENTION_DAYS` | ログ保持日数 | `30` |
 | `ENKA_ASSET_RETENTION_DAYS` | 立ち絵などの画像キャッシュ保持日数（`0` で消さない） | `30` |

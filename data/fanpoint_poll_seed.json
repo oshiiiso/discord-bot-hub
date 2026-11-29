@@ -1,0 +1,54 @@
+{
+  "polls": [
+    {
+      "question": "きょうの晩ごはん、どっちが食べたい？",
+      "option_a": "ラーメン",
+      "option_b": "カレー"
+    },
+    {
+      "question": "休みの日、どっちが多い？",
+      "option_a": "ゲーム三昧",
+      "option_b": "おでかけ・外出"
+    },
+    {
+      "question": "原神（やっている人向け）いま熱いのは？",
+      "option_a": "探索・世界",
+      "option_b": "アビス・戦闘"
+    },
+    {
+      "question": "ボイス、どっち派？",
+      "option_a": "わいわい雑談VC",
+      "option_b": "黙々プレイ（聞き専寄り）"
+    },
+    {
+      "question": "ガチャ、引くときの気持ちは？",
+      "option_a": "天井まで粘る",
+      "option_b": "気軽にワンチャン"
+    },
+    {
+      "question": "情報収集、どっちが多い？",
+      "option_a": "Discord・配信",
+      "option_b": "SNS・攻略サイト"
+    },
+    {
+      "question": "きょうの気分は？",
+      "option_a": "がんばる日",
+      "option_b": "ゆるくいく日"
+    },
+    {
+      "question": "マルチ募集、いつが多い？",
+      "option_a": "平日夜",
+      "option_b": "休日"
+    },
+    {
+      "question": "スクショ・成果、残す？",
+      "option_a": "よく撮って残す",
+      "option_b": "あまり撮らない"
+    },
+    {
+      "question": "おしーそ囲い隊、いま欲しいのは？",
+      "option_a": "もっと雑談・ワイワイ",
+      "option_b": "もっと攻略・情報"
+    }
+  ]
+}

@@ -21,6 +21,9 @@ logger = get_logger(__name__)
 
 intents = discord.Intents.default()
 intents.voice_states = True
+intents.message_content = True
+intents.reactions = True
+intents.members = True
 
 
 class HubBot(commands.Bot):

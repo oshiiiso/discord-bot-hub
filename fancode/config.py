@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 from config import DATA_DIR as HUB_DATA_DIR
-from config import env_int
+from config import FANCODE_ADMIN_ROLE_IDS, env_int
 
 CHECK_INTERVAL_HOURS = max(1, env_int("CHECK_INTERVAL_HOURS", 1))
+# 一覧の 🆕／追加日を出す日数（検知日のカレンダー＋この日数後の 23:59 JST まで）
+NEW_BADGE_DAYS = max(0, env_int("FANCODE_NEW_BADGE_DAYS", 3))
+# 旧・別メッセージ自動削除用（新規投稿はしない。残ファイル掃除のみ）
 ADDITION_NOTICE_LIFETIME_SECONDS = 3 * 24 * 60 * 60
 
 DATA_DIR = HUB_DATA_DIR / "fancode"

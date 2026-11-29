@@ -2,42 +2,53 @@
 
 from pathlib import Path
 
-from vc_manager.create_view import (
+from recruit.create_view import (
     apply_occupied_count,
+    format_auto_end_when,
     format_capacity,
     format_duration_ja,
+    format_member_mentions,
     panel_embed,
     recruit_embed,
     recruit_embed_for_room,
 )
-from vc_manager.edit_view import VcEditButton, VcPauseButton, VcResumeButton, recruit_room_view
-from vc_manager.manage_view import (
+from recruit.edit_view import (
+    VcEditButton,
+    VcEndButton,
+    VcPauseButton,
+    VcResumeButton,
+    recruit_room_view,
+)
+from recruit.join_view import VcTextJoinButton
+from recruit.manage_view import (
     PAGE_SIZE,
     VcManageButton,
     clamp_page,
     page_count,
     slice_page,
 )
-from vc_manager.messages import (
+from recruit.messages import (
+    MSG_EMBED_AUTO_END,
     MSG_EMBED_COLOR_CLOSED,
     MSG_EMBED_COLOR_OPEN,
     MSG_EMBED_KIND,
+    MSG_EMBED_MEMBERS,
     MSG_EMBED_ROOM,
     MSG_EMBED_STATUS,
     MSG_EMBED_STATUS_CLOSED,
+    MSG_EMBED_STATUS_ENDED,
     MSG_EMBED_STATUS_OPEN,
     MSG_OCCUPANCY_UNLIMITED,
     MSG_PANEL_FIELD_EXAMPLE,
     MSG_PANEL_FIELD_HOW,
     MSG_PANEL_FIELD_NOTE,
     MSG_PANEL_TITLE,
-    MSG_ROOM_KINDS,
-    ROOM_KIND_LABELS,
 )
-from vc_manager.rooms import (
+from recruit.rooms import (
     Room,
     clip_plain,
     composed_room_name,
+    count_human_members,
     load_rooms,
     parse_occupancy,
     sanitize_channel_name,
@@ -80,13 +91,6 @@ def test_clip_plain_keeps_newlines_and_drops_controls() -> None:
     assert clip_plain("a\n\n\nb", 10, keep_newlines=True) == "a\n\nb"
 
 
-def test_room_kinds_include_requested_labels() -> None:
-    labels = [label for _key, label in MSG_ROOM_KINDS]
-    assert labels == ["原神", "ゼンゼロ", "スタレ", "鳴潮", "VALORANT", "Among Us", "雑談", "その他"]
-    assert ROOM_KIND_LABELS["amongus"] == "Among Us"
-    assert ROOM_KIND_LABELS["chat"] == "雑談"
-
-
 def test_parse_occupancy_default_and_range() -> None:
     assert parse_occupancy("") is None
     assert parse_occupancy(" 8 ") == 8
@@ -121,6 +125,56 @@ def test_save_and_load_rooms(tmp_path: Path) -> None:
     assert loaded[1] == room
     assert loaded[1].can_edit is True
     assert loaded[1].occupancy == 8
+
+
+def test_text_only_room_storage_key(tmp_path: Path) -> None:
+    path = tmp_path / "vc_rooms.json"
+    room = Room(
+        voice_channel_id=0,
+        guild_id=2,
+        message_id=99,
+        recruit_channel_id=4,
+        invite_url="",
+        owner_id=5,
+        kind_label="原神",
+        title="凸募集",
+        text_only=True,
+        role_id=10,
+    )
+    assert room.storage_key == 99
+    assert room.participants == [5]
+    save_rooms({room.storage_key: room}, path=path)
+    loaded = load_rooms(path)
+    assert loaded[99].text_only is True
+    assert loaded[99].role_id == 10
+    assert loaded[99].participants == [5]
+
+
+def test_text_room_participants_roundtrip(tmp_path: Path) -> None:
+    path = tmp_path / "vc_rooms.json"
+    room = Room(
+        voice_channel_id=0,
+        guild_id=1,
+        message_id=50,
+        recruit_channel_id=4,
+        invite_url="",
+        owner_id=7,
+        kind_label="原神",
+        title="凸",
+        occupancy=4,
+        text_only=True,
+        participant_ids=[7, 8, 9],
+    )
+    save_rooms({room.storage_key: room}, path=path)
+    loaded = load_rooms(path)[50]
+    assert loaded.participants == [7, 8, 9]
+    embed = recruit_embed_for_room(loaded, channel_name="原神-凸", occupied=0, room_mention="")
+    assert embed is not None
+    assert "1/4" not in (embed.description or "")
+    assert "3/4" in (embed.description or "")
+    assert MSG_EMBED_MEMBERS in (embed.description or "")
+    assert "<@7>" in (embed.description or "")
+    assert "<@9>" in (embed.description or "")
 
 
 def test_load_rooms_occupied_once_defaults_false(tmp_path: Path) -> None:
@@ -228,7 +282,7 @@ def test_manage_page_helpers() -> None:
 def test_can_manage_members_owner_or_mover() -> None:
     from types import SimpleNamespace
 
-    from vc_manager.manage_view import can_manage_members
+    from recruit.manage_view import can_manage_members
 
     room = Room(
         voice_channel_id=2,
@@ -260,6 +314,42 @@ def test_format_duration_ja() -> None:
     assert format_duration_ja(10) == "10秒"
     assert format_duration_ja(30) == "30秒"
     assert format_duration_ja(300) == "5分"
+    assert format_duration_ja(21600) == "6時間"
+
+
+def test_format_auto_end_when() -> None:
+    # 2026-11-24 16:30 JST
+    assert format_auto_end_when(1795505400.0) == "11/24 16:30"
+
+
+def test_recruit_embed_ended_and_text_end_button() -> None:
+    ended = recruit_embed(
+        name="原神-凸",
+        mention="<@1>",
+        details="",
+        kind_label="原神",
+        occupied=0,
+        occupancy=0,
+        room_mention="",
+        ended=True,
+        auto_end_label="11/24 16:30 ごろ（手動でも終了できるよ）",
+        member_ids=[1],
+    )
+    assert MSG_EMBED_STATUS_ENDED in (ended.description or "")
+    assert MSG_EMBED_ROOM not in (ended.description or "")
+    assert MSG_EMBED_AUTO_END not in (ended.description or "")
+
+    text_view = recruit_room_view(99, recruiting=True, text_only=True)
+    join_btn = next(item for item in text_view.children if isinstance(item, VcTextJoinButton))
+    assert join_btn.message_id == 99
+    assert "取り消す" in join_btn.item.label
+    assert any(isinstance(item, VcEndButton) and item.channel_id == 99 for item in text_view.children)
+    assert not any(isinstance(item, VcPauseButton) for item in text_view.children)
+    assert not any(isinstance(item, VcManageButton) for item in text_view.children)
+    assert format_member_mentions([1, 2]) == "<@1> <@2>"
+
+    done_view = recruit_room_view(99, closed=True)
+    assert done_view.children == []
 
 
 def test_panel_embed_explains_flow() -> None:
@@ -272,6 +362,9 @@ def test_panel_embed_explains_flow() -> None:
     assert "5分" in description
     assert "10秒" in description
     assert "原神-探索" in description
+    assert "ゲームを選ぶ" in description
+    assert "VCを作る" in description
+    assert "募集だけ出す" in description
     assert "編集" in description
     assert "メンバー操作" in description
     assert embed.fields == []
@@ -369,3 +462,13 @@ def test_vacant_remaining_seconds() -> None:
     assert vacant_remaining_seconds(0, now=1000.0, timeout=300) == 300
     assert vacant_remaining_seconds(900.0, now=1000.0, timeout=300) == 200
     assert vacant_remaining_seconds(600.0, now=1000.0, timeout=300) == -100
+
+
+def test_count_human_members_ignores_bots() -> None:
+    class _M:
+        def __init__(self, bot: bool) -> None:
+            self.bot = bot
+
+    assert count_human_members([]) == 0
+    assert count_human_members([_M(True), _M(True)]) == 0
+    assert count_human_members([_M(False), _M(True), _M(False)]) == 2

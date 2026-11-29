@@ -43,13 +43,40 @@ def _keeps_ephemeral(
     persist: bool,
     kwargs: dict[str, object],
 ) -> bool:
-    """数秒で消さず残す返信なら True。"""
+    """数秒で消さず残す返信なら True。
+
+    残す: persist / ユーザー向けエラーコード / 管理の失敗 / view・画像・embed 付き
+    消す: 通常の成功・案内（EPHEMERAL_DELETE_SECONDS 後）
+    """
     if persist or EPHEMERAL_DELETE_SECONDS <= 0:
         return True
     if interaction.type not in _AUTO_DELETE_TYPES:
         return True
     if content == MSG_WORKING:
         return True
+    # 運営に伝える用のコード付き・管理失敗・確認系は消さない
+    if content and (
+        "エラーコード" in content
+        or "（FP-" in content
+        or "（BC-" in content
+        or "（FC-" in content
+        or "（VC-" in content
+        or "（GR-" in content
+        or "（TT-" in content
+        or "（HUB-" in content
+        or "`FP-" in content
+        or "`BC-" in content
+        or "`FC-" in content
+        or "`VC-" in content
+        or "`GR-" in content
+        or "`TT-" in content
+        or "`HUB-" in content
+        or content.startswith("失敗")
+        or content.startswith("確認")
+        or content.startswith("完了")
+    ):
+        return True
+
     if kwargs.get("view") is not None:
         return True
     if kwargs.get("file") is not None or kwargs.get("files") is not None:
@@ -135,8 +162,36 @@ async def send_ephemeral(
         kwargs.setdefault("ephemeral", True)
         await interaction.response.send_message(content, **kwargs)
         _schedule_original_delete(interaction, content, persist, kwargs)
-    except discord.HTTPException:
-        logger.warning("エフェメラル返信に失敗しました")
+    except discord.HTTPException as exc:
+        # 10062: 3秒超過・二重応答など。操作し直しが必要
+        logger.warning(
+            "エフェメラル返信に失敗しました status=%s code=%s text=%s",
+            exc.status,
+            exc.code,
+            exc.text,
+        )
+
+
+async def defer_component_ephemeral(interaction: discord.Interaction) -> bool:
+    """公開パネルのボタンから、自分だけ見える ephemeral を後で edit する先 ack。
+
+    discord.py ではコンポーネントの defer(ephemeral=True) だけでは
+    メッセージ更新（公開のまま）になる。thinking=True が必須。
+    """
+    if interaction.response.is_done():
+        return True
+    try:
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        _working_tokens.add(interaction.token)
+        return True
+    except discord.HTTPException as exc:
+        logger.warning(
+            "ephemeral defer に失敗しました status=%s code=%s text=%s",
+            exc.status,
+            exc.code,
+            exc.text,
+        )
+        return False
 
 
 async def defer_ephemeral(interaction: discord.Interaction) -> bool:
@@ -147,8 +202,33 @@ async def defer_ephemeral(interaction: discord.Interaction) -> bool:
         await interaction.response.send_message(MSG_WORKING, ephemeral=True)
         _working_tokens.add(interaction.token)
         return True
-    except discord.HTTPException:
-        logger.warning("応答予約に失敗しました")
+    except discord.HTTPException as exc:
+        logger.warning(
+            "応答予約に失敗しました status=%s code=%s text=%s",
+            exc.status,
+            exc.code,
+            exc.text,
+        )
+        return False
+
+
+async def ack_component(interaction: discord.Interaction) -> bool:
+    """ボタン／セレクトの「…」をすぐ消す（メッセージは後で edit_original）。
+
+    連続操作で View を付け替える前に必ず呼ぶ。既に応答済みなら True。
+    """
+    if interaction.response.is_done():
+        return True
+    try:
+        await interaction.response.defer()
+        return True
+    except discord.HTTPException as exc:
+        logger.warning(
+            "コンポーネントの defer に失敗しました status=%s code=%s text=%s",
+            exc.status,
+            exc.code,
+            exc.text,
+        )
         return False
 
 
@@ -157,15 +237,22 @@ async def edit_original(
     *,
     persist: bool = False,
     **kwargs: object,
-) -> None:
+) -> bool:
     _working_tokens.discard(interaction.token)
     try:
         await interaction.edit_original_response(**kwargs)
         content = kwargs.get("content")
         content_text = content if isinstance(content, str) else None
         _schedule_original_delete(interaction, content_text, persist, kwargs)
-    except discord.HTTPException:
-        logger.warning("元メッセージの更新に失敗しました")
+        return True
+    except discord.HTTPException as exc:
+        logger.warning(
+            "元メッセージの更新に失敗しました status=%s code=%s text=%s",
+            exc.status,
+            exc.code,
+            exc.text,
+        )
+        return False
 
 
 async def delete_ephemeral(interaction: discord.Interaction) -> None:

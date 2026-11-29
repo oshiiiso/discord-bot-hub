@@ -1,4 +1,4 @@
-"""/setup のピン留め案内と /formula。"""
+"""/setup の案内と /formula。"""
 
 from __future__ import annotations
 

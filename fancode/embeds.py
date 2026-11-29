@@ -1,16 +1,23 @@
 """Discordへの表示関連（Embed生成）を担当するモジュール。"""
+
+from __future__ import annotations
+
 from datetime import datetime
+from typing import Any
 
 import discord
 
+from . import messages as msg
 from .config import CHECK_INTERVAL_HOURS
+from .freshness import format_added_date, is_within_new_window
 from .scraper import translate_expiry
+from fanpoint.timeutil import parse_iso
 
 
-def create_list_embed(game_name, current_codes, config):
+def create_list_embed(game_name: str, current_codes: dict[str, Any], config: dict) -> discord.Embed:
     embed = discord.Embed(
         title=f"【{game_name}】現在有効な交換コード一覧",
-        color=config["color"]
+        color=config["color"],
     )
     now = datetime.now()
     footer_prefix = f"最終確認: {now:%Y-%m-%d %H:%M} ｜ {CHECK_INTERVAL_HOURS}時間ごとに自動更新中"
@@ -23,10 +30,13 @@ def create_list_embed(game_name, current_codes, config):
 
     show_reward = config.get("show_reward", False)
 
-    lines = []
+    lines: list[str] = []
     for code, info in current_codes.items():
-        expiry_jp = translate_expiry(info.get("expiry", "不明"))
-        rewards = info.get("reward", "")
+        row = info if isinstance(info, dict) else {}
+        expiry_jp = translate_expiry(row.get("expiry", "不明"))
+        rewards = row.get("reward", "")
+        first_seen = row.get("first_seen")
+        show_new = is_within_new_window(str(first_seen) if first_seen else None)
 
         if config.get("redeem_url"):
             link = f"{config['redeem_url']}{code}"
@@ -34,12 +44,16 @@ def create_list_embed(game_name, current_codes, config):
         else:
             link_part = "🎮 ゲーム内で入力"
 
-        block = f"🔸 **`{code}`**\n{link_part}　|　⏳ {expiry_jp}"
+        bullet = msg.MSG_NEW_ICON if show_new else "🔸"
+        block = f"{bullet} **`{code}`**\n{link_part}　|　⏳ {expiry_jp}"
+        if show_new:
+            seen_dt = parse_iso(str(first_seen))
+            if seen_dt is not None:
+                block += "\n" + msg.MSG_NEW_ADDED.format(date=format_added_date(seen_dt))
         if show_reward and rewards:
             block += f"\n🎉 {rewards}"
         lines.append(block)
 
-    # 1フィールドの上限(1024文字)を超えないよう分割してフィールド追加
     current_chunk = ""
     for line in lines:
         addition = line + "\n\n"

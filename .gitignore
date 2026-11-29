@@ -38,6 +38,13 @@ storage/preview*.png
 storage/preview_assets/
 storage/vc_rooms.json
 storage/buildcard_history.json
+storage/fanpoint.json
+storage/fanpoint_shop.json
+storage/fanpoint_pets/
+storage/fanpoint_art/
+storage/fanpoint_art_submits/
+storage/fanpoint_seals/
+storage/gamerole.json
 storage/*.tmp
 
 # OS
