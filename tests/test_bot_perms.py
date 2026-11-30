@@ -18,6 +18,7 @@ from bot_perms import (
     format_perm_labels,
     missing_channel_perm_labels,
     missing_guild_perm_labels,
+    surplus_channel_perm_labels,
 )
 
 
@@ -68,6 +69,26 @@ def test_read_score_prereact_for_info_flex_notify() -> None:
     assert format_perm_labels(["リアクションを追加"]) == "リアクションを追加"
 
 
+def test_surplus_channel_perm_labels_flags_unused_react() -> None:
+    """先付けなしCHでリアクション○なら余剰。必要なら余剰に出さない。"""
+    perms = SimpleNamespace(
+        add_reactions=True,
+        mention_everyone=False,
+        manage_messages=False,
+        manage_roles=False,
+        manage_channels=False,
+        move_members=False,
+        create_instant_invite=False,
+        mute_members=False,
+    )
+    me = SimpleNamespace()
+    guild = SimpleNamespace(me=me)
+    channel = SimpleNamespace(guild=guild, permissions_for=lambda _m: perms)
+
+    assert surplus_channel_perm_labels(channel, *READ_SCORE) == ["リアクションを追加"]
+    assert surplus_channel_perm_labels(channel, *READ_SCORE_PREREACT) == []
+
+
 def test_format_bot_perms_audit_ok() -> None:
     text = format_bot_perms_audit(
         BotPermsAudit(
@@ -112,7 +133,11 @@ def test_format_bot_perms_audit_missing() -> None:
             channels=[
                 ChannelAuditLine("交換所", 1, "ok", detail="#shop"),
                 ChannelAuditLine(
-                    "アンケート", 2, "missing_perms", detail="@everyone／@here のメンション"
+                    "アンケート",
+                    2,
+                    "missing_perms",
+                    detail="@everyone／@here のメンション",
+                    place="カテゴリ「囲い隊」 / #poll",
                 ),
             ],
             skipped_unset=["未設定A（`SOME_ENV`）"],
@@ -121,10 +146,56 @@ def test_format_bot_perms_audit_missing() -> None:
     assert text.startswith("不足あり:")
     assert "ロールの管理" in text
     assert "Intent 不足" in text
-    assert "不足 アンケート" in text
+    assert "用途: アンケート" in text
+    assert "場所: カテゴリ「囲い隊」 / #poll" in text
+    assert "不足権限: @everyone／@here のメンション" in text
+    assert "id: 2" in text
     # 不足を先に出し、OK は件数のみ
-    assert text.index("不足 アンケート") < text.index("チャンネル OK:")
+    assert text.index("用途: アンケート") < text.index("チャンネル OK:")
 
+
+def test_format_bot_perms_audit_surplus_and_prereact_hint() -> None:
+    text = format_bot_perms_audit(
+        BotPermsAudit(
+            guild_missing=[],
+            intents=[],
+            channels=[
+                ChannelAuditLine(
+                    "加点:chat",
+                    10,
+                    "ok",
+                    detail="#a",
+                    place="カテゴリ「雑談」 / #a",
+                    hint="先付けなし・リアクション不要",
+                    extra=["リアクションを追加"],
+                ),
+                ChannelAuditLine(
+                    "加点:info",
+                    11,
+                    "missing_perms",
+                    detail="リアクションを追加",
+                    place="カテゴリ「原神」 / #情報",
+                    hint="先付けあり・リアクション必要",
+                ),
+            ],
+        )
+    )
+    assert "先付け: info／flex／notify" in text
+    assert "用途: 加点:info（先付けあり・リアクション必要）" in text
+    assert "不足権限: リアクションを追加" in text
+    assert "チャンネル（余剰・この用途では不要）:" in text
+    assert "用途: 加点:chat（先付けなし・リアクション不要）" in text
+    assert "余剰権限: リアクションを追加" in text
+
+
+def test_audit_channel_place() -> None:
+    from bot_perms import _audit_channel_place
+
+    cat = SimpleNamespace(name="雑談")
+    ch = SimpleNamespace(name="まったり", category=cat)
+    assert _audit_channel_place(ch) == "カテゴリ「雑談」 / #まったり"  # type: ignore[arg-type]
+    bare = SimpleNamespace(name="lonely", category=None)
+    assert _audit_channel_place(bare) == "カテゴリなし / #lonely"  # type: ignore[arg-type]
 
 def test_audit_bot_perms_guild_and_intents() -> None:
     guild_perms = SimpleNamespace(

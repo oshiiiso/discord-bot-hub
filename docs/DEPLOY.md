@@ -5,11 +5,11 @@ GitHub へタグ／ブランチを上げたあと、**SSH は人手**、この�
 
 | 項目 | 値（例） | このサーバ |
 |---|---|---|
-| アプリディレクトリ | `/opt/discord-bot-hub` | |
-| サービス名（systemd） | `discord-bot-hub` | |
-| 実行ユーザー | `bot` など | |
-| リモート名 | `origin` | |
-| 既定ブランチ | `main` | |
+| アプリディレクトリ | `/opt/discord-bot-hub` | `/root/discord-bot-hub` |
+| サービス名（systemd） | `hubbot` | `hubbot`（旧名 `oshiiisobot` → 改名可） |
+| 実行ユーザー | `bot` など | `root` |
+| リモート名 | `origin` | `origin` |
+| 既定ブランチ | `main` / `develop` | `develop`（当面） |
 
 ---
 
@@ -33,12 +33,12 @@ git push origin v0.x.y
 
 ```bash
 # アプリへ移動
-cd /opt/discord-bot-hub   # ← 実パスに置換
+cd /root/discord-bot-hub   # ← 実パスに置換
 
 # 状態確認
 git status
 git remote -v
-sudo systemctl status discord-bot-hub --no-pager
+sudo systemctl status hubbot --no-pager
 ```
 
 作業前に dirty がないこと。`.env` や `storage/` が untracked／modified でも、**コミット対象にしない**。
@@ -112,15 +112,15 @@ python -c "import recruit, cogs.recruit; print('ok')"
 ## 6. サービス再起動
 
 ```bash
-sudo systemctl restart discord-bot-hub
-sudo systemctl status discord-bot-hub --no-pager
+sudo systemctl restart hubbot
+sudo systemctl status hubbot --no-pager
 ```
 
 ログ:
 
 ```bash
 # journald の場合
-sudo journalctl -u discord-bot-hub -n 80 --no-pager
+sudo journalctl -u hubbot -n 80 --no-pager
 
 # またはアプリの logs/
 tail -n 80 logs/*.log
@@ -152,11 +152,11 @@ tail -n 80 logs/*.log
 問題が出たら直前タグへ戻す。
 
 ```bash
-cd /opt/discord-bot-hub
+cd /root/discord-bot-hub
 git fetch --tags origin
 git checkout v0.x.(前)
-sudo systemctl restart discord-bot-hub
-sudo systemctl status discord-bot-hub --no-pager
+sudo systemctl restart hubbot
+sudo systemctl status hubbot --no-pager
 ```
 
 `.env` と `storage/` は触らない（戻す必要はほぼ無い）。
@@ -221,6 +221,7 @@ sudo systemctl status discord-bot-hub --no-pager
 
 | 日付 | 内容 |
 |---|---|
+| 2026-12-01 | 本番例を `/root/discord-bot-hub`・サービス名 `hubbot` に更新（旧 `oshiiisobot`） |
 | 2026-11-28 | docs 整理（監査系削除・ガチャ通しを MANUAL に統合） |
 | 2026-11-28 | §18: `vc_manager/` 削除済みを明記。廃止スクリプト削除 |
 | 2026-11-28 | 運用メモにストレージ監視（DECISIONS §12） |

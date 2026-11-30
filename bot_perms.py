@@ -66,12 +66,26 @@ INVITE_VC = ("view_channel", "create_instant_invite")
 READ_SCORE = ("view_channel", "read_message_history")
 # info／flex／notify: 加点読取＋Bot先付け（一般はリアクション×でも先付け分は押下可）
 READ_SCORE_PREREACT = ("view_channel", "read_message_history", "add_reactions")
+FANPOINT_PREREACT_KINDS = frozenset({"info", "flex", "notify"})
+HINT_PREREACT_NEED = "先付けあり・リアクション必要"
+HINT_PREREACT_NONE = "先付けなし・リアクション不要"
 # FanCode clear（purge）用
 SEND_AND_MANAGE = (
     "view_channel",
     "send_messages",
     "embed_links",
     "manage_messages",
+)
+# 余剰判定の対象（送信・埋め込み等はカテゴリ一括付与が多くノイズになるので除外）
+SURPLUS_WATCH = (
+    "add_reactions",
+    "mention_everyone",
+    "manage_messages",
+    "manage_roles",
+    "manage_channels",
+    "move_members",
+    "create_instant_invite",
+    "mute_members",
 )
 
 # 招待時にまとめて渡す想定のギルド権限（チャンネル上書きは別途 audit）
@@ -143,6 +157,26 @@ def missing_guild_perm_labels(guild: discord.Guild, *perm_names: str) -> list[st
     out: list[str] = []
     for name in perm_names:
         if not bool(getattr(perms, name, False)):
+            out.append(PERM_LABELS.get(name, name))
+    return out
+
+
+def surplus_channel_perm_labels(
+    channel: discord.abc.GuildChannel,
+    *required_names: str,
+) -> list[str]:
+    """用途上不要だが Bot が持っている監視対象権限のラベル。"""
+    guild = channel.guild
+    me = guild.me if guild is not None else None
+    if me is None:
+        return []
+    perms = channel.permissions_for(me)
+    required = set(required_names)
+    out: list[str] = []
+    for name in SURPLUS_WATCH:
+        if name in required:
+            continue
+        if bool(getattr(perms, name, False)):
             out.append(PERM_LABELS.get(name, name))
     return out
 
@@ -244,6 +278,7 @@ class ChannelAuditTarget:
     label: str
     channel_id: int
     perm_names: tuple[str, ...]
+    hint: str = ""
 
 
 @dataclass
@@ -252,6 +287,11 @@ class ChannelAuditLine:
     channel_id: int
     status: Literal["ok", "missing_perms", "not_found", "not_guild"]
     detail: str = ""
+    # 不足表示用。例: カテゴリ「雑談」 / #まったり
+    place: str = ""
+    hint: str = ""
+    # 用途上不要だが付いている監視対象権限（日本語ラベル）
+    extra: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -309,6 +349,7 @@ def collect_channel_audit_targets() -> tuple[list[ChannelAuditTarget], list[str]
         perms: tuple[str, ...],
         *,
         env_name: str,
+        hint: str = "",
     ) -> None:
         if not channel_id:
             skipped.append(_skipped_label(label, env_name))
@@ -318,15 +359,24 @@ def collect_channel_audit_targets() -> tuple[list[ChannelAuditTarget], list[str]
             for i, t in enumerate(targets):
                 if t.channel_id == channel_id:
                     merged = tuple(dict.fromkeys((*t.perm_names, *perms)))
+                    hints = tuple(
+                        dict.fromkeys(h for h in (t.hint, hint) if h)
+                    )
                     targets[i] = ChannelAuditTarget(
                         label=t.label if label in t.label else f"{t.label}／{label}",
                         channel_id=channel_id,
                         perm_names=merged,
+                        hint="／".join(hints),
                     )
                     return
         seen.add(channel_id)
         targets.append(
-            ChannelAuditTarget(label=label, channel_id=channel_id, perm_names=perms)
+            ChannelAuditTarget(
+                label=label,
+                channel_id=channel_id,
+                perm_names=perms,
+                hint=hint,
+            )
         )
 
     if FANCODE_ENABLED:
@@ -467,16 +517,18 @@ def collect_channel_audit_targets() -> tuple[list[ChannelAuditTarget], list[str]
             "gquestion": "FANPOINT_CHANNELS_GQUESTION",
         }
         for ch_id, kind in fc.FANPOINT_CHANNEL_KINDS.items():
-            perms = (
-                READ_SCORE_PREREACT
-                if kind in ("info", "flex", "notify")
-                else READ_SCORE
-            )
+            if kind in FANPOINT_PREREACT_KINDS:
+                perms = READ_SCORE_PREREACT
+                hint = HINT_PREREACT_NEED
+            else:
+                perms = READ_SCORE
+                hint = HINT_PREREACT_NONE
             _add(
                 f"加点:{kind}",
                 ch_id,
                 perms,
                 env_name=kind_envs.get(kind, f"FANPOINT_CHANNELS_{kind.upper()}"),
+                hint=hint,
             )
 
     if GAMEROLE_ENABLED:
@@ -487,6 +539,7 @@ def collect_channel_audit_targets() -> tuple[list[ChannelAuditTarget], list[str]
             gc.GAMEROLE_CHANNEL_ID,
             GAMEROLE_PANEL,
             env_name="GAMEROLE_CHANNEL_ID",
+            hint=HINT_PREREACT_NEED,
         )
 
     return targets, skipped
@@ -539,6 +592,7 @@ async def audit_bot_perms(
                     channel_id=t.channel_id,
                     status="not_found",
                     detail="チャンネルが見つからない（ID・権限）",
+                    hint=t.hint,
                 )
             )
             continue
@@ -549,10 +603,14 @@ async def audit_bot_perms(
                     channel_id=t.channel_id,
                     status="not_guild",
                     detail="ギルドチャンネルではない",
+                    hint=t.hint,
                 )
             )
             continue
+        place = _audit_channel_place(ch)
+        name = getattr(ch, "name", str(t.channel_id))
         missing = missing_channel_perm_labels(ch, *t.perm_names)
+        extra = surplus_channel_perm_labels(ch, *t.perm_names)
         if missing:
             result.channels.append(
                 ChannelAuditLine(
@@ -560,35 +618,61 @@ async def audit_bot_perms(
                     channel_id=t.channel_id,
                     status="missing_perms",
                     detail=format_perm_labels(missing),
+                    place=place,
+                    hint=t.hint,
+                    extra=extra,
                 )
             )
         else:
-            name = getattr(ch, "name", str(t.channel_id))
             result.channels.append(
                 ChannelAuditLine(
                     label=t.label,
                     channel_id=t.channel_id,
                     status="ok",
                     detail=f"#{name}",
+                    place=place,
+                    hint=t.hint,
+                    extra=extra,
                 )
             )
     return result
 
 
+def _audit_channel_place(channel: discord.abc.GuildChannel) -> str:
+    """カテゴリとチャンネル名を管理者向けに1行で。"""
+    name = getattr(channel, "name", None) or str(getattr(channel, "id", "?"))
+    if isinstance(channel, discord.CategoryChannel):
+        return f"カテゴリ「{name}」"
+    cat = getattr(channel, "category", None)
+    cat_name = getattr(cat, "name", None) if cat is not None else None
+    if cat_name:
+        return f"カテゴリ「{cat_name}」 / #{name}"
+    return f"カテゴリなし / #{name}"
+
+
+def _audit_purpose_line(c: ChannelAuditLine) -> str:
+    if c.hint:
+        return f"・用途: {c.label}（{c.hint}）"
+    return f"・用途: {c.label}"
+
+
 def format_bot_perms_audit(audit: BotPermsAudit, *, max_len: int = 1900) -> str:
     """管理者向け ephemeral 本文。不足を先に出し、OK は件数要約。"""
     lines: list[str] = []
-    if audit.ok:
+    has_extra = any(c.extra for c in audit.channels)
+    if audit.ok and not has_extra:
         lines.append("完了: Bot 権限・設定CHは足りている")
+    elif audit.ok and has_extra:
+        lines.append("完了: 必須権限は足りている（余剰あり — 最小にするなら外せる）")
     elif audit.perms_ok and audit.skipped_unset:
         lines.append("権限は足りている（未設定のCHあり — `.env` を確認）")
     else:
         lines.append("不足あり: 招待権限かチャンネル上書きを確認してね")
 
     if audit.guild_missing:
-        lines.append(
-            f"ギルド権限 不足: {format_perm_labels(audit.guild_missing)}"
-        )
+        lines.append("ギルド権限 不足（サーバー設定 → ロール → Botロール）:")
+        for label in audit.guild_missing:
+            lines.append(f"・{label}")
     else:
         lines.append("ギルド権限: OK")
 
@@ -599,15 +683,37 @@ def format_bot_perms_audit(audit: BotPermsAudit, *, max_len: int = 1900) -> str:
         else:
             lines.append("Intent: OK")
 
+    # 先付けの見方（常時・短い）
+    if any(c.hint for c in audit.channels):
+        lines.append(
+            "先付け: info／flex／notify・やってるゲームはリアクション必要。"
+            "chat／gquestion／buildcard は不要"
+        )
+
     bad_chs = [c for c in audit.channels if c.status != "ok"]
+    extra_chs = [c for c in audit.channels if c.status == "ok" and c.extra]
     ok_n = sum(1 for c in audit.channels if c.status == "ok")
     if bad_chs:
         lines.append("チャンネル（不足・失敗）:")
         for c in bad_chs:
+            lines.append(_audit_purpose_line(c))
+            if c.place:
+                lines.append(f"  場所: {c.place}")
             if c.status == "missing_perms":
-                lines.append(f"・不足 {c.label} — {c.detail}")
+                lines.append(f"  不足権限: {c.detail}")
             else:
-                lines.append(f"・失敗 {c.label} id={c.channel_id} — {c.detail}")
+                lines.append(f"  失敗: {c.detail}")
+            if c.extra:
+                lines.append(f"  余剰権限: {format_perm_labels(c.extra)}")
+            lines.append(f"  id: {c.channel_id}")
+    if extra_chs:
+        lines.append("チャンネル（余剰・この用途では不要）:")
+        for c in extra_chs:
+            lines.append(_audit_purpose_line(c))
+            if c.place:
+                lines.append(f"  場所: {c.place}")
+            lines.append(f"  余剰権限: {format_perm_labels(c.extra)}")
+            lines.append(f"  id: {c.channel_id}")
     if ok_n:
         lines.append(f"チャンネル OK: {ok_n} 件")
 
