@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import csv
 import json
 import random
+from io import StringIO
 from typing import Any
 
 from datetime import datetime
@@ -17,6 +19,17 @@ from logging_config import get_logger
 logger = get_logger(__name__)
 
 _BAR_WIDTH = 10
+POLL_IMPORT_MAX_BYTES = 256 * 1024
+POLL_IMPORT_MAX_ITEMS = 500
+
+
+class PollImportError(Exception):
+    """一括投入の形式・上限エラー。code は FP-POLL-IMPORT-*。"""
+
+    def __init__(self, code: str, detail: str) -> None:
+        self.code = code
+        self.detail = detail
+        super().__init__(detail)
 
 
 def ensure_seed(store: FanpointStore) -> None:
@@ -62,6 +75,142 @@ def add_poll(store: FanpointStore, question: str, option_a: str, option_b: str) 
     )
     store.save()
     return len(pool)
+
+
+def add_polls(store: FanpointStore, items: list[dict[str, str]]) -> int:
+    """一括追記。戻り値は投入後のプール件数。"""
+    pool = store.data.setdefault("poll_pool", [])
+    for item in items:
+        pool.append(
+            {
+                "question": str(item["question"]).strip(),
+                "option_a": str(item["option_a"]).strip(),
+                "option_b": str(item["option_b"]).strip(),
+            }
+        )
+    store.save()
+    return len(pool)
+
+
+def _poll_item(question: str, option_a: str, option_b: str) -> dict[str, str] | None:
+    q = question.strip()
+    a = option_a.strip()
+    b = option_b.strip()
+    if not (q and a and b):
+        return None
+    return {"question": q, "option_a": a, "option_b": b}
+
+
+def _detect_poll_format(filename: str, text: str) -> str:
+    name = (filename or "").lower()
+    if name.endswith(".json"):
+        return "json"
+    if name.endswith(".txt"):
+        return "txt"
+    stripped = text.lstrip()
+    if stripped.startswith("{") or stripped.startswith("["):
+        return "json"
+    return "txt"
+
+
+def _parse_poll_txt(text: str) -> list[dict[str, str]]:
+    """1行1問: 質問,選択肢A,選択肢B（CSV。必要ならダブルクォートでカンマを含める）。"""
+    items: list[dict[str, str]] = []
+    for line_no, line in enumerate(text.splitlines(), start=1):
+        s = line.strip()
+        if not s or s.startswith("#"):
+            continue
+        try:
+            rows = list(csv.reader(StringIO(s)))
+        except csv.Error as e:
+            raise PollImportError(
+                "FP-POLL-IMPORT-01",
+                f"{line_no}行目: CSV として読めない（{e}）",
+            ) from e
+        if len(rows) != 1 or len(rows[0]) != 3:
+            raise PollImportError(
+                "FP-POLL-IMPORT-01",
+                f"{line_no}行目: 「質問,選択肢A,選択肢B」形式ではない",
+            )
+        parts = [p.strip() for p in rows[0]]
+        item = _poll_item(parts[0], parts[1], parts[2])
+        if item is None:
+            raise PollImportError(
+                "FP-POLL-IMPORT-01",
+                f"{line_no}行目: 質問または選択肢が空",
+            )
+        items.append(item)
+    return items
+
+
+def _parse_poll_json(text: str) -> list[dict[str, str]]:
+    try:
+        raw = json.loads(text)
+    except json.JSONDecodeError as e:
+        raise PollImportError(
+            "FP-POLL-IMPORT-01",
+            f"JSON として読めない（{e.msg}）",
+        ) from e
+    if isinstance(raw, dict):
+        entries = raw.get("polls")
+    elif isinstance(raw, list):
+        entries = raw
+    else:
+        raise PollImportError("FP-POLL-IMPORT-01", "JSON の形が不正（polls 配列が必要）")
+    if not isinstance(entries, list):
+        raise PollImportError("FP-POLL-IMPORT-01", "JSON の形が不正（polls 配列が必要）")
+    items: list[dict[str, str]] = []
+    for i, entry in enumerate(entries, start=1):
+        if not isinstance(entry, dict):
+            raise PollImportError(
+                "FP-POLL-IMPORT-01",
+                f"polls[{i}]: オブジェクトではない",
+            )
+        item = _poll_item(
+            str(entry.get("question") or ""),
+            str(entry.get("option_a") or ""),
+            str(entry.get("option_b") or ""),
+        )
+        if item is None:
+            raise PollImportError(
+                "FP-POLL-IMPORT-01",
+                f"polls[{i}]: question／option_a／option_b が空",
+            )
+        items.append(item)
+    return items
+
+
+def parse_poll_file(filename: str, raw: bytes | str) -> list[dict[str, str]]:
+    """txt／json をパース。上限・空・形式不正は PollImportError。"""
+    if isinstance(raw, str):
+        data = raw.encode("utf-8")
+    else:
+        data = raw
+    if len(data) > POLL_IMPORT_MAX_BYTES:
+        raise PollImportError(
+            "FP-POLL-IMPORT-02",
+            f"ファイルが大きすぎる（上限 {POLL_IMPORT_MAX_BYTES} バイト）",
+        )
+    try:
+        text = data.decode("utf-8-sig")
+    except UnicodeDecodeError as e:
+        raise PollImportError(
+            "FP-POLL-IMPORT-01",
+            "UTF-8 テキストとして読めない",
+        ) from e
+    fmt = _detect_poll_format(filename, text)
+    if fmt == "json":
+        items = _parse_poll_json(text)
+    else:
+        items = _parse_poll_txt(text)
+    if not items:
+        raise PollImportError("FP-POLL-IMPORT-01", "有効なアンケートが1件もない")
+    if len(items) > POLL_IMPORT_MAX_ITEMS:
+        raise PollImportError(
+            "FP-POLL-IMPORT-02",
+            f"件数が多すぎる（上限 {POLL_IMPORT_MAX_ITEMS} 件）",
+        )
+    return items
 
 
 def pool_count(store: FanpointStore) -> int:

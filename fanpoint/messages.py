@@ -739,9 +739,15 @@ ADM_QUESTION_LIST_EMPTY = "該当する質問はないよ（{status_label}）"
 ADM_QUESTION_SHOW_NOT_FOUND = "失敗 — 質問 `{id}` が見つからない（`FP-Q-GONE-01`）"
 
 ADM_POLL_ADDED = "プールに追加したよ。残り {count} 件"
+ADM_POLL_IMPORT_OK = "完了: アンケートを {added} 件追加した。プール残り {count} 件"
+ADM_POLL_IMPORT_DRY = (
+    "確認のみ（未追加）: 有効 {added} 件。先頭:\n{preview_block}\n"
+    "投入するときは `dry_run=false`"
+)
+ADM_POLL_IMPORT_FAIL = "失敗: {detail}（`{code}`）"
 ADM_POLL_EMPTY = (
     "失敗 — プールが空で投稿できない。"
-    "先に `/fanpoint poll add` してね（`FP-POLL-EMPTY-01`）"
+    "先に `/fanpoint poll add` または `poll import` してね（`FP-POLL-EMPTY-01`）"
 )
 ADM_POLL_POSTED = "投稿したよ。プール残り {count} 件"
 ADM_POLL_LIST = "プール残り {count} 件\n{preview_block}"

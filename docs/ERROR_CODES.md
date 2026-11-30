@@ -37,6 +37,9 @@
 | FP-HIST-EMPTY-01 / ENV-01 ほか | 履歴投稿・形式・CH |
 | FP-POLL-VOTE-01 / EMPTY-01 ほか | アンケート投稿・投票・締め・シード |
 | FP-POLL-PERM-01 | アンケート投稿前の Bot 権限不足（送信／@everyone など） |
+| FP-POLL-IMPORT-01 | アンケート一括投入の形式不正・空（txt／json） |
+| FP-POLL-IMPORT-02 | アンケート一括投入のサイズ／件数上限超過 |
+| FP-POLL-IMPORT-03 | アンケート一括投入の添付読み取り失敗 |
 | FP-RANK-PERM-01 | ランキング設置前の Bot チャンネル権限不足 |
 | FP-PET-GACHA-01 / ALBUM-01 | ガチャ／所持一覧の処理失敗 |
 | FP-PET-FILE-01/02 | ガチャ当選／所持一覧の画像ファイル欠落 |
@@ -72,6 +75,7 @@
 | FP-DEBUG-EXPLAIN-01 | explain で user／message_id 未指定 |
 | FP-DEBUG-EXPLAIN-02 | explain でメッセージ取得失敗または ID 不正 |
 | FP-POLL-CLOSE-02 | 手動締め時に進行中アンケートなし |
+| FP-POLL-IMPORT-01/02/03 | 一括投入（形式・上限・読取）。上表ファンポイント節も参照 |
 | FP-SEAL-TAKE-01 | シール回収でシール未検出（旧 UNGIFT-01） |
 | FP-Q-ENV-01 | 質問箱／運営／公開CH未設定または取得失敗 |
 | FP-Q-SETUP-01 | 質問箱パネル設置失敗 |

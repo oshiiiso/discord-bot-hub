@@ -268,7 +268,7 @@ ROM 専でもボタン1回で参加でき、ポイントも貯まる導線。**�
 | 項目 | 内容 |
 |---|---|
 | 初回 | **初回起動時（または初回有効化時）に初期質問をまとめてプールへ投入**（`data/fanpoint_poll_seed.json`）。すでにプールがある場合は再投入しない |
-| 以降の追加 | 管理の `/fanpoint poll add`（質問文・選択肢A・B） |
+| 以降の追加 | 管理の `/fanpoint poll add`（1件）または `/fanpoint poll import`（txt／json 添付で一括追記） |
 | 出題 | プールから **ランダムに1問** 選んで投稿 |
 | 出題後 | **プールから削除**（出題済みの保持はしない）。再出題したければ `poll-add` で入れ直す |
 | 枯渇 | プールが空ならその日は投稿スキップ＋運営向けログ（必要なら通知） |
@@ -276,7 +276,7 @@ ROM 専でもボタン1回で参加でき、ポイントも貯まる導線。**�
 運用・UI:
 
 - 一般の入口は **投稿上の2ボタンのみ**
-- 管理: `/fanpoint poll add`、`/fanpoint poll post`（手動即時・テスト。出題したら通常どおりプールから削除）、`/fanpoint poll list`（残件数・先頭数件を ephemeral）
+- 管理: `/fanpoint poll add`、`/fanpoint poll import`（txt: `質問,A,B` 1行1問／json: シード同形。常に追記。`dry_run` 可）、`/fanpoint poll post`（手動即時・テスト。出題したら通常どおりプールから削除）、`/fanpoint poll list`（残件数・先頭数件を ephemeral）
 - アンケートCHは全員表示・**一般投稿クローズ**推奨
 - Bot・除外ロールは投票・加点対象外
 - 同一ユーザーの連打は無視（処理中ロックまたは冪等）
@@ -789,6 +789,7 @@ Discord の連携コマンド権限で、管理サブコマンドを特定ロー
 | `/fanpoint seal remove` | シールをカタログ・画像・全ユーザー所持／カード装備から削除（`shop remove` も同処理） |
 | `/fanpoint question setup` | 質問箱CHにパネルを設置／更新 |
 | `/fanpoint poll add` | 質問プールへ追加（質問文・選択肢A・B） |
+| `/fanpoint poll import` | txt／json 添付でプールへ一括追記（`dry_run` 可。置換はしない） |
 | `/fanpoint poll list` | プール残件数と内容の一部を表示（ephemeral） |
 | `/fanpoint poll post` | 今すぐ1問投稿（手動。通常は日次自動。出題後はプールから削除） |
 | `/fanpoint poll close` | 進行中アンケートを手動締め（通常は時刻締め） |
@@ -1176,5 +1177,6 @@ ID 引数（`show` / `retire` / `delete` / `take`）は **シールと同様に 
 | 2026-11-28 | 一般操作の正本を USER.md へリンク。ステータスを実装済に |
 | 2026-11-28 | デイリーアンケート投稿時 `@everyone`（`FANPOINT_POLL_MENTION_EVERYONE`） |
 | 2026-11-28 | パネル／表示名を「囲い隊ポイント交換所」に統一（CH名と一致） |
+| 2026-12-01 | `/fanpoint poll import`（txt／json 一括追記・dry_run） |
 
 

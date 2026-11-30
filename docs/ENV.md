@@ -181,7 +181,7 @@ Developer Portal で **Message Content / Server Members** Intent をオンにす
 | `FANPOINT_QUESTION_COST` | 初回無料のあと消費残Pt | `100` |
 | `FANPOINT_QUESTION_COOLDOWN_SECONDS` | 再送CD秒 | `60` |
 
-初期アンケートプール: `data/fanpoint_poll_seed.json`（初回起動で投入）
+初期アンケートプール: `data/fanpoint_poll_seed.json`（初回起動で投入）。以降の一括は `/fanpoint poll import`（txt／json）
 
 ### 5.4 点数上書き（任意）
 

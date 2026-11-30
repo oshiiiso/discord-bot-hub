@@ -1963,6 +1963,71 @@ class FanpointCog(commands.Cog):
         count = polls.add_poll(self.store, question, option_a, option_b)
         await send_ephemeral(interaction, msg.ADM_POLL_ADDED.format(count=count))
 
+    @poll.command(name="import", description="txt／json 添付でアンケートプールへ一括追加する")
+    @app_commands.describe(
+        file="txt（質問,A,B）または seed 同形 json",
+        dry_run="true=件数確認のみ（未追加）／false=追記",
+    )
+    async def poll_import(
+        self,
+        interaction: discord.Interaction,
+        file: discord.Attachment,
+        dry_run: bool = False,
+    ) -> None:
+        if not await self._admin_gate(interaction):
+            return
+        if not await defer_ephemeral(interaction):
+            return
+        from fanpoint.textfmt import fence
+
+        try:
+            raw = await file.read()
+        except Exception:
+            logger.exception(
+                "poll import 添付の読み込みに失敗しました code=FP-POLL-IMPORT-03"
+            )
+            await send_ephemeral(
+                interaction,
+                msg.ADM_POLL_IMPORT_FAIL.format(
+                    detail="添付を読めなかった",
+                    code="FP-POLL-IMPORT-03",
+                ),
+                persist=True,
+            )
+            return
+        try:
+            items = polls.parse_poll_file(file.filename or "polls.txt", raw)
+        except polls.PollImportError as e:
+            logger.warning(
+                "poll import 失敗 code=%s detail=%s",
+                e.code,
+                e.detail,
+            )
+            await send_ephemeral(
+                interaction,
+                msg.ADM_POLL_IMPORT_FAIL.format(detail=e.detail, code=e.code),
+                persist=True,
+            )
+            return
+        preview_lines = [f"- {p['question']}" for p in items[:10]]
+        preview = "\n".join(preview_lines)
+        if dry_run:
+            await send_ephemeral(
+                interaction,
+                msg.ADM_POLL_IMPORT_DRY.format(
+                    added=len(items),
+                    preview_block=fence(preview),
+                ),
+                persist=True,
+            )
+            return
+        count = polls.add_polls(self.store, items)
+        await send_ephemeral(
+            interaction,
+            msg.ADM_POLL_IMPORT_OK.format(added=len(items), count=count),
+            persist=True,
+        )
+
     @poll.command(name="list", description="アンケートプール残を表示する")
     async def poll_list(self, interaction: discord.Interaction) -> None:
         if not await self._admin_gate(interaction):

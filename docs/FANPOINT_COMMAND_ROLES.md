@@ -43,7 +43,7 @@ hub 通常管理／`FANPOINT_ADMIN_ROLE_IDS`／`FANPOINT_QUESTION_ANSWER_ROLE_ID
 | `shop setup` / `list` / `show` | カタログ閲覧・設置 |
 | `shop add-color` / `add-shoulder` / `edit-color` / `edit-shoulder` | 商品追加・編集 |
 | `question setup` | パネル設置 |
-| `poll add` / `list` / `post` / `close` | アンケート運営 |
+| `poll add` / `import` / `list` / `post` / `close` | アンケート運営 |
 | `seal add` / `edit` / `gift` | 追加・編集・付与（所持を増やす） |
 | `pet scan` / `add` / `list` / `show` / `promote` / `retire` / `stats` | 追加・閲覧・投入・排出（delete/take 以外） |
 | `art scan` / `add` / `list` / `show` / `edit` / `promote` / `retire` / `stats` | 同上 |
@@ -107,6 +107,7 @@ hub 通常管理／`FANPOINT_ADMIN_ROLE_IDS`／`FANPOINT_QUESTION_ANSWER_ROLE_ID
 
 | 日付 | 内容 |
 |---|---|
+| 2026-12-01 | `poll import` をアンケート運営に追加 |
 | 2026-11-27 | §3 を HUB_COMMAND_ROLES へ。clear／strip 本番は上位 |
 | 2026-11-27 | env を `HUB_SENIOR_ROLE_IDS` に改名。拒否文言は「ロール権限が足りない…」 |
 | 2026-11-27 | 初版。通常／上位（削除・個人情報）／debug。他 cog は参考列挙 |
