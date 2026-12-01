@@ -528,9 +528,9 @@ ROM 専でもボタン1回で参加でき、ポイントも貯まる導線。**�
 |---|---|---|
 | 表示名 | 游ゴシック Bold（`YuGothB`） | Noto Sans CJK / Noto Sans JP Bold |
 | 肩書きチップ | 游ゴシック Medium／Bold | 同上 Regular／Bold |
-| 自己紹介文 | 游明朝（`yumin`） | 游ゴシック Regular → Noto Serif JP → Noto Sans |
+| 自己紹介文 | 游明朝（`yumin`） | 游ゴシック Regular → Noto Serif JP → Noto Sans CJK（VPS） |
 
-- Linux／VPS では Noto 系を優先してよい（同テーブルのフォールバック順）
+- Linux／VPS では Noto 系を優先してよい（同テーブルのフォールバック順）。Ubuntu 例: `sudo apt install fonts-noto-cjk`
 - 太さ・サイズ差で階層を出す（名＞チップ＞自己紹介文）
 
 **飾り付けレイヤ（下から上）**

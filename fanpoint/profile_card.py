@@ -103,24 +103,42 @@ def iter_frames() -> list[tuple[str, tuple]]:
     return [(FRAME_NONE, BUILTIN_FRAMES[FRAME_NONE]), *rest]
 
 
+# Linux は fonts-noto-cjk 想定（パスはディストリで多少違うので複数候補）
+_LINUX_NOTO_SANS_BOLD = [
+    Path("/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc"),
+    Path("/usr/share/fonts/noto-cjk/NotoSansCJK-Bold.ttc"),
+]
+_LINUX_NOTO_SANS_REG = [
+    Path("/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc"),
+    Path("/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc"),
+]
+_LINUX_NOTO_SERIF_REG = [
+    Path("/usr/share/fonts/opentype/noto/NotoSerifCJK-Regular.ttc"),
+    Path("/usr/share/fonts/noto-cjk/NotoSerifCJK-Regular.ttc"),
+]
+
 _FONT_NAME = [
     Path(r"C:\Windows\Fonts\YuGothB.ttc"),
     Path(r"C:\Windows\Fonts\meiryob.ttc"),
     Path(r"C:\Windows\Fonts\NotoSansJP-VF.ttf"),
-    Path("/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc"),
+    *_LINUX_NOTO_SANS_BOLD,
 ]
 _FONT_UI = [
     Path(r"C:\Windows\Fonts\YuGothM.ttc"),
     Path(r"C:\Windows\Fonts\YuGothB.ttc"),
     Path(r"C:\Windows\Fonts\meiryo.ttc"),
     Path(r"C:\Windows\Fonts\NotoSansJP-VF.ttf"),
-    Path("/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc"),
+    *_LINUX_NOTO_SANS_REG,
+    *_LINUX_NOTO_SANS_BOLD,
 ]
 _FONT_BIO = [
     Path(r"C:\Windows\Fonts\yumin.ttf"),
     Path(r"C:\Windows\Fonts\yumindb.ttf"),
     Path(r"C:\Windows\Fonts\YuGothR.ttc"),
     Path(r"C:\Windows\Fonts\NotoSerifJP-VF.ttf"),
+    *_LINUX_NOTO_SERIF_REG,
+    *_LINUX_NOTO_SANS_REG,
+    *_LINUX_NOTO_SANS_BOLD,
 ]
 
 

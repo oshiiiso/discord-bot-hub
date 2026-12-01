@@ -171,6 +171,7 @@ sudo systemctl status hubbot --no-pager
 
 - [ ] 対象タグ／`main` を checkout 済み（§2）
 - [ ] `requirements.txt` 反映済み（変わったとき）
+- [ ] プロフィールカード用フォント（Ubuntu: `fonts-noto-cjk`。無いと自己紹介などが □ になる）
 - [ ] Bot 再起動・ログに Cog ロード成功（§6）
 - [ ] スラッシュがギルドに出る（古いなら同期待ち／再起動）
 
