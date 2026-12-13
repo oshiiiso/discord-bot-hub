@@ -793,6 +793,28 @@ class FanpointCog(commands.Cog):
             await self._month_rollover_if_needed()
             await self._poll_catchup()
 
+    async def _refresh_panels_after_cutover(self) -> None:
+        """切替後: ランキング／ショップ／おしーそへ送るパネルを更新。"""
+        await self.refresh_rank_panels()
+        try:
+            from fanpoint.shop_panel_refresh import refresh_shop_panel
+
+            await refresh_shop_panel(self.bot)
+        except Exception:
+            logger.debug("切替後ショップ refresh をスキップ", exc_info=True)
+        guild = self._guild()
+        if guild is not None:
+            try:
+                result = await self._install_question_panel(guild)
+                if not result.ok:
+                    logger.warning(
+                        "切替後の質問箱パネル更新失敗 detail=%s",
+                        result.detail,
+                    )
+            except Exception:
+                logger.exception("切替後の質問箱パネル更新に失敗")
+        await self._ops_stock_check_safe()
+
     async def _launch_cutover_if_due(self) -> None:
         """FANPOINT_LAUNCH_AT 到達後・未実行なら一回限りの本番切替。"""
         from fanpoint import launch_cutover
@@ -806,21 +828,11 @@ class FanpointCog(commands.Cog):
             if err:
                 logger.warning("切替時の月次履歴: %s", err)
 
-        async def _refresh() -> None:
-            await self.refresh_rank_panels()
-            try:
-                from fanpoint.shop_panel_refresh import refresh_shop_panel
-
-                await refresh_shop_panel(self.bot)
-            except Exception:
-                logger.debug("切替後ショップ refresh をスキップ", exc_info=True)
-            await self._ops_stock_check_safe()
-
         await launch_cutover.run_launch_cutover(
             self.store,
             guild=self._guild(),
             post_history=_post_history,
-            refresh_panels=_refresh,
+            refresh_panels=self._refresh_panels_after_cutover,
         )
 
     @tasks.loop(seconds=cfg.FANPOINT_RENTAL_EXPIRE_INTERVAL_SECONDS)
@@ -3798,20 +3810,11 @@ class FanpointCog(commands.Cog):
             if err:
                 logger.warning("debug 切替履歴: %s", err)
 
-        async def _refresh() -> None:
-            await self.refresh_rank_panels()
-            try:
-                from fanpoint.shop_panel_refresh import refresh_shop_panel
-
-                await refresh_shop_panel(self.bot)
-            except Exception:
-                logger.debug("debug 切替ショップ refresh スキップ", exc_info=True)
-
         result = await launch_cutover.run_launch_cutover(
             self.store,
             guild=interaction.guild,
             post_history=_post_history,
-            refresh_panels=_refresh,
+            refresh_panels=self._refresh_panels_after_cutover,
             force=force,
         )
         inbox = result.inbox
