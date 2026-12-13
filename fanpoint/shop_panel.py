@@ -25,7 +25,13 @@ def build_gacha_section() -> str:
     return msg.MSG_SHOP_SECTION_PET.format(
         pet_cost=int(cfg.FANPOINT_PET_COST),
         art_cost=int(cfg.FANPOINT_ART_COST),
+        accept=int(cfg.FANPOINT_ART_ACCEPT_POINTS),
+        accept_day=int(cfg.FANPOINT_ART_ACCEPT_DAY_MAX),
     )
+
+
+def build_goods_section() -> str:
+    return msg.MSG_SHOP_SECTION_GOODS
 
 
 def build_card_section() -> str:
@@ -92,7 +98,10 @@ async def format_art_album_details(
     blocks: list[str] = []
     for i, (entry, row) in enumerate(items, start=1):
         has_title = bool((entry.display_name or "").strip())
-        author = await author_name(guild, entry.author_id)
+        if arts.is_anonymous(entry):
+            author = msg.MSG_ART_AUTHOR_ANON
+        else:
+            author = await author_name(guild, entry.author_id)
         line = msg.MSG_ART_ALBUM_ITEM.format(
             n=i,
             title_line=_album_title_line(entry.label(), has_title=has_title),

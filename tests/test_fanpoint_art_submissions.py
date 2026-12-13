@@ -1,4 +1,4 @@
-"""絵募集の受付・採用／却下。"""
+"""作品募集の受付・採用／却下。"""
 
 from __future__ import annotations
 
@@ -142,3 +142,36 @@ def test_preview_clear_candidates_by_age(tmp_path: Path, monkeypatch) -> None:
     assert [r["id"] for r in found] == ["000001"]
     submits.mark_staff_preview_cleared(store, "000001")
     assert submits.list_preview_clear_candidates(store, limit=10) == []
+
+
+def test_list_and_format_submission_detail(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(cfg, "FANPOINT_ENABLED", True)
+    monkeypatch.setattr(cfg, "FANPOINT_ART_SUBMIT_STAFF_CHANNEL_ID", 123)
+    monkeypatch.setattr(cfg, "FANPOINT_ART_SUBMIT_DIR", tmp_path / "submits")
+    monkeypatch.setattr(cfg, "FANPOINT_ART_SUBMIT_COOLDOWN_SECONDS", 0)
+    store = FanpointStore(tmp_path / "fp.json")
+    prepared = submits.create_pending(
+        store,
+        42,
+        excluded=False,
+        title_raw="匿名作",
+        filename="c.png",
+        content_type="image/png",
+        raw=_png_bytes(),
+        anonymous=True,
+    )
+    assert prepared.status == "ok" and prepared.submission_id
+    submits.attach_staff_message(store, prepared.submission_id, 555)
+    rows = submits.list_submissions(store, status="pending")
+    assert len(rows) == 1
+    assert rows[0]["id"] == prepared.submission_id
+    detail = submits.format_submission_detail(
+        rows[0],
+        sender_name="送信者名",
+        reviewer_name=None,
+    )
+    assert "作品募集" in detail
+    assert "送信者名" in detail
+    assert "`42`" in detail or "42" in detail
+    assert "匿名" in detail
+    assert submits.status_label("pending") == "審査待ち"

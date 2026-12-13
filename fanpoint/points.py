@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timedelta
 from typing import Any
 
 from fanpoint import config as cfg
 from fanpoint.storage import FanpointStore, get_store
-from fanpoint.timeutil import month_key, today_key
+from fanpoint.timeutil import month_key, now, parse_iso, today_key, tz
+
+# Discord snowflake epoch（ミリ秒）
+_DISCORD_EPOCH_MS = 1_420_070_400_000
 
 
 def ensure_month(user: dict[str, Any], *, store: FanpointStore | None = None, user_id: int | None = None) -> None:
@@ -42,6 +46,9 @@ def ensure_daily(user: dict[str, Any]) -> dict[str, Any]:
             "vc_creates": 0,
             "vc_joins": {},
             "vc_join_count": 0,
+            "letter_sends": 0,
+            "collab_sends": 0,
+            "inquiry_sends": 0,
         }
         user["daily"] = daily
     return daily
@@ -77,7 +84,7 @@ def spend_total(
     *,
     save: bool = True,
 ) -> bool:
-    """残Ptから減算。累計獲得・月間は変えない。save=False なら呼び出し側で一括保存。"""
+    """残Ptから減算。累計獲得・月間は変えない。save=False なら呼び出し側で一括保存（flush推奨）。"""
     if amount <= 0:
         return True
     user = store.user(user_id)
@@ -88,7 +95,7 @@ def spend_total(
         return False
     user["balance"] = wallet - amount
     if save:
-        store.save()
+        store.save(flush=True)
     return True
 
 
@@ -107,7 +114,7 @@ def credit_balance(
     ensure_balance_field(user)
     user["balance"] = int(user.get("balance") or 0) + int(amount)
     if save:
-        store.save()
+        store.save(flush=True)
     return int(amount)
 
 
@@ -153,9 +160,6 @@ def format_daily_show(store: FanpointStore, user_id: int) -> str:
     gqt_u, gqt_m, gqt_l = _cap_line(
         daily.get("gquestion_threads") or 0, cfg.FANPOINT_GQUESTION_THREAD_DAY
     )
-    gqr_u, gqr_m, gqr_l = _cap_line(
-        daily.get("gquestion_replies") or 0, cfg.FANPOINT_GQUESTION_REPLY_DAY
-    )
     vcc_u, vcc_m, vcc_l = _cap_line(
         daily.get("vc_creates") or 0, cfg.FANPOINT_VC_CREATE_DAY
     )
@@ -184,7 +188,6 @@ def format_daily_show(store: FanpointStore, user_id: int) -> str:
             _row("情報投稿", info_u, info_m, info_l),
             _row("自慢投稿", flex_u, flex_m, flex_l),
             _row("質問スレ", gqt_u, gqt_m, gqt_l),
-            _row("質問返信", gqr_u, gqr_m, gqr_l),
             # 加点対象は当面「募集VC作成／参加」（募集のみは別途 SPEC で決める）
             _row("募集VC作成", vcc_u, vcc_m, vcc_l),
             _row("募集VC参加", vcj_u, vcj_m, vcj_l),
@@ -205,17 +208,10 @@ def format_daily_show(store: FanpointStore, user_id: int) -> str:
             q_cd_s = msg.ADM_SHOW_QUESTION_CD_LEFT_S.format(s=s)
     else:
         q_cd_s = msg.ADM_SHOW_QUESTION_CD_OPEN
-    q_free = (
-        msg.ADM_SHOW_QUESTION_FREE_USED
-        if user.get("question_used_free")
-        else msg.ADM_SHOW_QUESTION_FREE_OPEN
-    )
-
     return msg.ADM_SHOW_DAILY.format(
         day=str(daily.get("day") or today_key()),
         rows=rows,
         omikuji=omikuji,
-        question_free=q_free,
         question_cd=q_cd_s,
     )
 
@@ -272,16 +268,56 @@ def try_gquestion_thread(store: FanpointStore, user_id: int, message_id: int) ->
     return gain
 
 
-def try_gquestion_reply(store: FanpointStore, user_id: int, message_id: int) -> int:
+def try_gquestion_reply(
+    store: FanpointStore, user_id: int, message_id: int, thread_id: int
+) -> int:
+    """スレ内返信。日合算ではなくユーザー×スレの加点回数上限。"""
     user = store.user(user_id)
-    daily = ensure_daily(user)
-    if int(daily.get("gquestion_replies") or 0) >= cfg.FANPOINT_GQUESTION_REPLY_DAY:
+    per_thread = user.setdefault("gquestion_reply_by_thread", {})
+    key = str(thread_id)
+    used = int(per_thread.get(key) or 0)
+    cap = cfg.FANPOINT_GQUESTION_REPLY_PER_THREAD
+    if used >= cap:
         return 0
-    daily["gquestion_replies"] = int(daily["gquestion_replies"]) + 1
+    per_thread[key] = used + 1
     gain = cfg.FANPOINT_GQUESTION_REPLY
     _ledger_add(store, message_id, user_id, "post", gain)
     add_points(store, user_id, gain, reason="gquestion_reply")
     return gain
+
+
+def gquestion_reply_used(store: FanpointStore, user_id: int, thread_id: int) -> int:
+    user = store.user(user_id)
+    per_thread = user.get("gquestion_reply_by_thread") or {}
+    return int(per_thread.get(str(thread_id)) or 0)
+
+
+def _iso_now() -> str:
+    return now().isoformat()
+
+
+def snowflake_datetime(snowflake: int) -> datetime | None:
+    """Discord snowflake → おおよその作成時刻（JST）。失敗時 None。"""
+    try:
+        sid = int(snowflake)
+    except (TypeError, ValueError):
+        return None
+    if sid < 0:
+        return None
+    ms = (sid >> 22) + _DISCORD_EPOCH_MS
+    try:
+        return datetime.fromtimestamp(ms / 1000.0, tz=tz())
+    except (OverflowError, OSError, ValueError):
+        return None
+
+
+def _entry_datetime(raw_at: Any, *, snowflake: int | None) -> datetime | None:
+    dt = parse_iso(str(raw_at) if raw_at is not None else None)
+    if dt is not None:
+        return dt
+    if snowflake is not None:
+        return snowflake_datetime(snowflake)
+    return None
 
 
 def _ledger_add(store: FanpointStore, message_id: int, user_id: int, kind: str, amount: int) -> None:
@@ -289,6 +325,8 @@ def _ledger_add(store: FanpointStore, message_id: int, user_id: int, kind: str, 
     entry = ledger.setdefault(str(message_id), {"post": None, "reactions": []})
     if kind == "post":
         entry["post"] = {"user_id": user_id, "amount": amount}
+    if not entry.get("at"):
+        entry["at"] = _iso_now()
     store.save()
 
 
@@ -336,7 +374,13 @@ def try_reaction(
         send = cfg.FANPOINT_REACT_SEND
         add_points(store, reactor_id, send, reason="react_send")
 
-    credits[credit_key] = {"recv": recv, "send": send, "owner_id": owner_id, "kind": kind}
+    credits[credit_key] = {
+        "recv": recv,
+        "send": send,
+        "owner_id": owner_id,
+        "kind": kind,
+        "at": _iso_now(),
+    }
     store.save()
     return recv, send
 
@@ -372,6 +416,118 @@ def undo_message(store: FanpointStore, message_id: int) -> None:
             undo_reaction(store, message_id, reactor_id)
     store.data.get("flex_attribution", {}).pop(str(message_id), None)
     store.save()
+
+
+def prune_point_ledgers(
+    store: FanpointStore,
+    *,
+    keep_days: int | None = None,
+    ref: datetime | None = None,
+) -> dict[str, int]:
+    """古い message_ledger / reaction_credits / flex_attribution を捨てる。
+
+    保持窓より古い投稿の削除・リアクション解除では Pt を戻さない（帳簿が無いため）。
+    """
+    days = int(cfg.FANPOINT_LEDGER_KEEP_DAYS if keep_days is None else keep_days)
+    days = max(1, days)
+    cutoff = (ref or now()) - timedelta(days=days)
+    removed_ledger = 0
+    removed_credits = 0
+    removed_flex = 0
+
+    ledger = store.data.setdefault("message_ledger", {})
+    for key in list(ledger.keys()):
+        row = ledger.get(key)
+        at_raw = row.get("at") if isinstance(row, dict) else None
+        try:
+            sid = int(key)
+        except (TypeError, ValueError):
+            sid = None
+        dt = _entry_datetime(at_raw, snowflake=sid)
+        if dt is None or dt < cutoff:
+            ledger.pop(key, None)
+            removed_ledger += 1
+
+    credits = store.data.setdefault("reaction_credits", {})
+    for key in list(credits.keys()):
+        row = credits.get(key)
+        at_raw = row.get("at") if isinstance(row, dict) else None
+        sid = None
+        left = str(key).split(":", 1)[0]
+        try:
+            sid = int(left)
+        except (TypeError, ValueError):
+            pass
+        dt = _entry_datetime(at_raw, snowflake=sid)
+        if dt is None or dt < cutoff:
+            credits.pop(key, None)
+            removed_credits += 1
+
+    flex = store.data.setdefault("flex_attribution", {})
+    for key in list(flex.keys()):
+        try:
+            sid = int(key)
+        except (TypeError, ValueError):
+            sid = None
+        dt = snowflake_datetime(sid) if sid is not None else None
+        if dt is None or dt < cutoff:
+            flex.pop(key, None)
+            removed_flex += 1
+
+    total = removed_ledger + removed_credits + removed_flex
+    if total:
+        store.save(flush=True)
+    return {
+        "ledger": removed_ledger,
+        "credits": removed_credits,
+        "flex": removed_flex,
+    }
+
+
+def _submit_day_key(created_at: str | None) -> str:
+    """投稿日（JST）のキー。パース失敗時は今日。"""
+    raw = (created_at or "").strip()
+    if raw:
+        try:
+            from datetime import datetime
+
+            from fanpoint.timeutil import now
+
+            stamped = datetime.fromisoformat(raw)
+            if stamped.tzinfo is None:
+                stamped = stamped.replace(tzinfo=now().tzinfo)
+            return stamped.astimezone(now().tzinfo).date().isoformat()
+        except ValueError:
+            pass
+    return today_key()
+
+
+def grant_art_accept_points(
+    store: FanpointStore,
+    user_id: int,
+    *,
+    count: int,
+    created_at: str | None,
+) -> int:
+    """絵採用 Pt。count 枚分のうち、投稿日の日上限内だけ付与。付与合計を返す。"""
+    if user_id <= 0 or count <= 0:
+        return 0
+    gain_each = max(0, int(cfg.FANPOINT_ART_ACCEPT_POINTS))
+    day_max = max(0, int(cfg.FANPOINT_ART_ACCEPT_DAY_MAX))
+    if gain_each <= 0 or day_max <= 0:
+        return 0
+    day = _submit_day_key(created_at)
+    user = store.user(user_id)
+    by_day = user.setdefault("art_accept_by_submit_day", {})
+    used = int(by_day.get(day) or 0)
+    left = max(0, day_max - used)
+    n = min(int(count), left)
+    if n <= 0:
+        return 0
+    by_day[day] = used + n
+    total_gain = gain_each * n
+    add_points(store, user_id, total_gain, reason="art_accept")
+    return total_gain
 
 
 def roll_omikuji(store: FanpointStore, user_id: int) -> tuple[str, int, str, str]:

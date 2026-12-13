@@ -96,27 +96,28 @@ MSG_EMBED_AUTO_END_VALUE = "{when} ごろ（手動でも終了できるよ）"
 MSG_EMBED_COLOR_OPEN = 0x5865F2
 MSG_EMBED_COLOR_CLOSED = 0x95A5A6
 MSG_EMBED_COLOR_ENDED = 0x58656E
-MSG_PANEL_TITLE = "募集する"
-MSG_PANEL_DESCRIPTION = "下のボタンから募集を出せるよ。募集ボードに投稿されるよ。"
-MSG_PANEL_FIELD_HOW = "📋 使い方"
+MSG_PANEL_TITLE = "🏠 募集する"
+MSG_PANEL_DESCRIPTION = (
+    "下の「募集する」から出せるよ。\n"
+    "投稿先は **募集ボード**。ゲームを選ぶと **そのロールにメンション通知** が行くよ"
+)
+MSG_PANEL_FIELD_HOW = "■ 使い方"
 MSG_PANEL_HOW = (
-    "1. 「募集する」→ ゲームを選ぶ → 「VCを作る」か「募集だけ出す」を選ぶ\n\n"
-    "2. VC付きは部屋名・詳細・入室人数。募集のみは部屋名・詳細・募集人数（自分含む）。"
-    "VC付きなら先にボイスへ入っておくと移るよ\n\n"
-    "3. 募集ボードに出る。ゲームを選んだときはそのロールに通知が行くよ\n\n"
-    "4. VC付きは「ここから参加」から入れる。募集のみは「参加する」で表明（もう一度で取消）。"
-    "作った人は編集や終了ができる\n\n"
-    "5. VC付きは「メンバー操作」で退出・移動できる（作成者か移動権限のある人）\n\n"
-    "6. 終わった募集はボードに終了表示で残る。募集のみは時間経過でも自動終了するよ"
+    "1. 「募集する」→ ゲームを選ぶ → 「VCを作る」か「募集だけ出す」\n"
+    "2. **VC付き** … 部屋名・詳細・入室人数（先にボイスへ入ると移れるよ）\n"
+    "　 **募集のみ** … 部屋名・詳細・募集人数（自分含む）\n"
+    "3. ボードに出る。VC付きは「ここから参加」、募集のみは「参加する」（もう一度で取消）\n"
+    "4. 作った人は編集・終了できる。VC付きは「メンバー操作」も使えるよ\n"
+    "5. 終わった募集はボードに終了表示で残る。募集のみは時間経過でも自動終了するよ"
 )
-MSG_PANEL_FIELD_NOTE = "📌 きまり"
+MSG_PANEL_FIELD_NOTE = "■ きまり"
 MSG_PANEL_NOTE = (
-    "誰も入らない部屋は{vacant}で消えるよ\n\n"
-    "人がいなくなったら{empty}で消えるよ（Botだけ残っても消える）\n\n"
-    "連続作成は{cooldown}空けてね"
+    "・誰も入らない部屋は **{vacant}** で消えるよ\n"
+    "・人がいなくなったら **{empty}** で消えるよ（Botだけ残っても消える）\n"
+    "・連続作成は **{cooldown}** 空けてね"
 )
-MSG_PANEL_FIELD_EXAMPLE = "🏠 部屋名の例"
-MSG_PANEL_FOOTER = "原神-探索 / 雑談"
+MSG_PANEL_FIELD_EXAMPLE = "■ 部屋名の例"
+MSG_PANEL_FOOTER = "`原神-探索` ／ `雑談`"
 MSG_PANEL_DONE = "完了： 募集パネルを設置した"
 MSG_PANEL_CHANNEL_MISSING = "失敗： 部屋作成チャンネルが見つからない（`VC-PANEL-ENV-01`）"
 MSG_PANEL_MISSING_PERMS = "失敗： Bot に「{perms}」が足りない（`VC-PANEL-PERM-01`）"

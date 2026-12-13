@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from fanpoint import points
-from fanpoint.polls import ensure_seed, pop_random, vote
+from fanpoint.polls import ensure_seed, pop_for_post, vote
 from fanpoint.storage import FanpointStore
 
 
@@ -385,7 +385,7 @@ def test_poll_seed_and_vote(tmp_path: Path) -> None:
     store = FanpointStore(tmp_path / "fp.json")
     ensure_seed(store)
     assert len(store.data["poll_pool"]) >= 10
-    item = pop_random(store)
+    item = pop_for_post(store)
     assert item is not None
     store.data["active_poll"] = {
         "question": item["question"],
@@ -460,7 +460,8 @@ def test_pet_scan_and_gacha(tmp_path: Path, monkeypatch) -> None:
     files = pets.album_attachments([(e, row)])
     assert len(files) == 1 and files[0].filename.startswith("01_")
     full = pets.album_attachment(e)
-    assert full is not None and full.filename == e.path.name
+    assert full is not None
+    assert full.filename.endswith("_polaroid.png") or full.filename == e.path.name
 
 
 def test_pet_waiting_promote_retire_purge(tmp_path: Path, monkeypatch) -> None:

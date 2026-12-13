@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import random
 import re
@@ -408,6 +409,15 @@ def add_waiting_bytes(
     root.mkdir(parents=True, exist_ok=True)
     data = load_index()
     entries: dict[str, Any] = data.setdefault("entries", {})
+    if cleaned_title:
+        from fanpoint.shop_catalog import allocate_unique_label
+
+        existing = [
+            str(r.get("display_name") or "")
+            for r in entries.values()
+            if isinstance(r, dict)
+        ]
+        cleaned_title = allocate_unique_label(existing, cleaned_title, max_len=64)
     waiting: list[str] = list(data.get("waiting_order") or [])
     pet_id = _alloc_id(data)
     dest = root / build_storage_name(pet_id, suffix, cleaned_title)
@@ -441,6 +451,15 @@ def set_display_name(pet_id: str, name: str | None) -> PetEntry | None:
     if not isinstance(row, dict):
         return None
     cleaned = (name or "").strip() or None
+    if cleaned:
+        from fanpoint.shop_catalog import allocate_unique_label
+
+        existing = [
+            str(r.get("display_name") or "")
+            for eid, r in (data.get("entries") or {}).items()
+            if isinstance(r, dict) and str(eid) != pid
+        ]
+        cleaned = allocate_unique_label(existing, cleaned, max_len=64)
     old_file = str(row.get("file") or "").strip()
     row["display_name"] = cleaned
     if old_file:
@@ -456,6 +475,7 @@ def set_display_name(pet_id: str, name: str | None) -> PetEntry | None:
                     pass
         except OSError:
             logger.warning("ペット表示名変更時のリネームに失敗しました id=%s", pid, exc_info=True)
+    _clear_framed_for(pid)
     save_index(data)
     return _entry_from_row(pid, row)
 
@@ -472,6 +492,7 @@ def _remove_file_and_thumb(entry: PetEntry) -> None:
             thumb.unlink()
     except OSError:
         pass
+    _clear_framed_for(entry.id)
 
 
 def _strip_ownership(store: FanpointStore, pet_id: str) -> int:
@@ -865,7 +886,7 @@ def roll_gacha(store: FanpointStore, user_id: int) -> tuple[str, PetEntry | None
     user = store.user(user_id)
     ensure_pet_fields(user)
     user["pets_owned"].append({"id": pick.id, "obtained_at": now().isoformat()})
-    store.save()
+    store.save(flush=True)
     from fanpoint.ranking import notify_change
 
     notify_change()
@@ -980,20 +1001,85 @@ def ensure_thumbnail(entry: PetEntry) -> Path | None:
     )
 
 
-def album_attachment(entry: PetEntry, *, full: bool = True) -> discord.File | None:
-    """所持一覧・ガチャ結果は原寸添付。"""
+def _framed_dir() -> Path:
+    d = cfg.FANPOINT_PET_DIR / ".framed"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def _clear_framed_for(pet_id: str) -> None:
+    d = cfg.FANPOINT_PET_DIR / ".framed"
+    if not d.is_dir():
+        return
+    for p in d.glob(f"{pet_id}_*.png"):
+        try:
+            p.unlink()
+        except OSError:
+            pass
+
+
+def _framed_cache_name(entry: PetEntry) -> str:
+    try:
+        st = entry.path.stat()
+        mtime = int(st.st_mtime)
+        size = int(st.st_size)
+    except OSError:
+        mtime, size = 0, 0
+    digest = hashlib.md5(
+        f"{mtime}:{size}:{entry.label()}".encode("utf-8"),
+        usedforsecurity=False,
+    ).hexdigest()[:12]
+    return f"{entry.id}_{digest}.png"
+
+
+def ensure_framed_card(entry: PetEntry) -> Path | None:
+    """ポラロイド枠付き PNG を用意。合成失敗時は原画像。ファイルなしは None。"""
     if not entry.path.is_file():
         return None
-    return discord.File(entry.path, filename=entry.path.name)
+    from fanpoint.gacha_frame import compose_pet_gacha_card
+
+    out = _framed_dir() / _framed_cache_name(entry)
+    if out.is_file():
+        return out
+    data = compose_pet_gacha_card(entry.path, entry.label())
+    if not data:
+        return entry.path
+    _clear_framed_for(entry.id)
+    try:
+        out.write_bytes(data)
+    except OSError:
+        logger.warning("ペット枠付きキャッシュ保存に失敗しました id=%s", entry.id, exc_info=True)
+        return entry.path
+    return out
+
+
+def album_attachment(entry: PetEntry, *, full: bool = True) -> discord.File | None:
+    """所持一覧用。ポラロイド枠付き（合成失敗時は原寸）。"""
+    del full  # 互換のため残す（常に枠付き優先）
+    path = ensure_framed_card(entry)
+    if path is None:
+        return None
+    filename = (
+        f"{entry.id}_polaroid.png"
+        if path.parent.name == ".framed"
+        else entry.path.name
+    )
+    return discord.File(path, filename=filename)
 
 
 def album_attachments(
     items: list[tuple[PetEntry, dict[str, Any]]],
 ) -> list[discord.File]:
-    """1ページ分の原寸（最大 page_size 枚）。"""
+    """1ページ分のポラロイド枠付き（最大 page_size 枚）。"""
     files: list[discord.File] = []
     limit = int(cfg.FANPOINT_PET_ALBUM_PAGE_SIZE)
     for i, (entry, _row) in enumerate(items[:limit], start=1):
-        if entry.path.is_file():
-            files.append(discord.File(entry.path, filename=f"{i:02d}_{entry.path.name}"))
+        path = ensure_framed_card(entry)
+        if path is None:
+            continue
+        if path.parent.name == ".framed":
+            filename = f"{i:02d}_{entry.id}_polaroid.png"
+        else:
+            filename = f"{i:02d}_{entry.path.name}"
+        files.append(discord.File(path, filename=filename))
     return files

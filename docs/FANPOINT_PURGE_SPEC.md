@@ -47,7 +47,7 @@
 | `arts` | 絵 index・画像・thumb・待機／ガチャ・全ユーザー絵所持 | — |
 | `questions` | `questions` ストア全件 | Discord スタッフ／公開メッセージ |
 | `art_submits` | `art_submissions` 全件＋提出一時ディレクトリ | Discord 審査CHメッセージ |
-| `polls` | `poll_pool`・進行中アンケート状態 | シード JSON（再投入は手動／起動時） |
+| `polls` | `poll_pool`・`poll_next`（次出題予約）・進行中アンケート状態 | シード JSON（再投入は手動／起動時） |
 | `all` | 上記すべてを順に実行（`pets`→`arts`→`seals`→`shop`→`questions`→`art_submits`→`polls`→`users`） | 各スコープの「残るもの」と同じ（Discord パネル／色ロール本体・シード JSON など） |
 
 `shop` にシールを含めない理由: シールはファイル付きで `seals` と重複しやすいため、カタログ色・肩書きと資産付きシールを分ける。

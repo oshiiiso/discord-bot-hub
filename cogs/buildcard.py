@@ -146,37 +146,38 @@ class BuildCog(commands.Cog):
                 f"権限不足 {format_perm_labels(missing)}（`BC-SETUP-PERM-01`）",
             )
 
-        removed_ids: set[int] = set()
+        candidates: list[discord.Message] = []
+        seen: set[int] = set()
         try:
             pins = await channel.pins()
         except discord.HTTPException as e:
             logger.warning("ピン一覧の取得に失敗しました channel=%s err=%s", CHANNEL_ID, e)
             pins = []
         for pinned in pins:
-            if is_guide_message(pinned, self.bot.user.id):
-                removed_ids.add(pinned.id)
-                try:
-                    await pinned.unpin()
-                except discord.HTTPException:
-                    pass
-                try:
-                    await pinned.delete()
-                except discord.HTTPException:
-                    pass
+            if is_guide_message(pinned, self.bot.user.id) and pinned.id not in seen:
+                candidates.append(pinned)
+                seen.add(pinned.id)
         try:
             async for old in channel.history(limit=40):
-                if old.id in removed_ids:
+                if old.id in seen:
                     continue
                 if is_guide_message(old, self.bot.user.id):
-                    try:
-                        await old.delete()
-                    except discord.HTTPException:
-                        pass
+                    candidates.append(old)
+                    seen.add(old.id)
         except discord.HTTPException:
             logger.warning("旧案内掃除の履歴取得に失敗しました channel=%s", CHANNEL_ID)
 
         try:
-            await channel.send(embed=guide_embed(), view=StartCardView())
+            from fanpoint.panel_message import edit_or_repost_embed
+
+            view = StartCardView()
+            await edit_or_repost_embed(
+                channel,
+                candidates=candidates,
+                embed=guide_embed(),
+                view=view,
+            )
+            self.bot.add_view(view)
         except discord.HTTPException as e:
             logger.warning("案内の投稿に失敗しました channel=%s err=%s", CHANNEL_ID, e)
             return SetupResult("buildcard", False, "投稿失敗")

@@ -20,7 +20,7 @@ def guide_embed() -> discord.Embed:
         color=discord.Color.from_rgb(120, 160, 220),
     )
     embed.add_field(name=t(msg.MSG_72), value=t(msg.MSG_73), inline=False)
-    embed.add_field(name=t(msg.MSG_18), value=t(msg.MSG_23), inline=False)
+    embed.add_field(name=f"■ {t(msg.MSG_18)}", value=t(msg.MSG_23), inline=False)
     embed.set_footer(text=t(msg.MSG_16))
     return embed
 

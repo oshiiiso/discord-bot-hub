@@ -148,13 +148,23 @@ def ensure_card(user: dict[str, Any]) -> dict[str, Any]:
         card = {}
         user["profile_card"] = card
     card.setdefault("created", False)
-    card.setdefault("intro", "")
+    card.setdefault("games", "")
+    card.setdefault("activity", "")
+    card.setdefault("blurb", "")
     card.setdefault("bg_id", BG_NONE)
     card.setdefault("frame_id", FRAME_NONE)
     card.setdefault("seal_ids", [])
     card.setdefault("shoulder_ids", [])
+    # 旧 intro（長文）→ ひとことへ移行（blurb が空のときだけ）
+    legacy = str(card.get("intro") or "").strip()
+    if legacy and not str(card.get("blurb") or "").strip():
+        card["blurb"] = legacy[: int(cfg.FANPOINT_CARD_BLURB_MAX)]
     seal_mod.ensure_user_seals(user)
     return card
+
+
+def _clip_field(raw: str | None, max_len: int) -> str:
+    return (raw or "").strip()[: max(1, int(max_len))]
 
 
 def _load_font(paths: list[Path], size: int):
@@ -170,8 +180,53 @@ def _load_font(paths: list[Path], size: int):
     return ImageFont.load_default()
 
 
+def _luma(rgb: tuple[int, int, int]) -> float:
+    """知覚に近い相対輝度（0〜255 スケール）。"""
+    r, g, b = rgb
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b
+
+
+def _bg_is_light(
+    c0: tuple[int, int, int],
+    c1: tuple[int, int, int],
+    c2: tuple[int, int, int] | None,
+) -> bool:
+    """グラデ全体の明るさで判定（先頭色だけだと中間トーンで外れる）。"""
+    stops = [c0, c1] + ([c2] if c2 is not None else [])
+    return sum(_luma(c) for c in stops) / len(stops) > 150
+
+
+def _text_halo(
+    draw,
+    xy: tuple[float, float],
+    text: str,
+    *,
+    font,
+    fill,
+    halo: tuple[int, int, int, int],
+) -> None:
+    """細い縁取りで背景模様との被りを抑える。"""
+    x, y = xy
+    for dx, dy in ((-1, 0), (1, 0), (0, -1), (0, 1), (-1, -1), (1, -1), (-1, 1), (1, 1)):
+        draw.text((x + dx, y + dy), text, font=font, fill=halo)
+    draw.text((x, y), text, font=font, fill=fill)
+
+
 def _mix(a: tuple[int, int, int], b: tuple[int, int, int], t: float) -> tuple[int, int, int]:
     return tuple(int(a[i] * (1 - t) + b[i] * t) for i in range(3))
+
+
+def _contrast_chip(
+    accent: tuple[int, int, int],
+) -> tuple[tuple[int, int, int, int], tuple[int, int, int, int]]:
+    """肩書きチップ: 塗りを十分暗くして白文字（明るい装備色でも潰さない）。"""
+    fill = accent
+    if _luma(fill) > 120:
+        # 明るい色はバッジ用に沈める
+        fill = _mix(fill, (32, 30, 40), 0.62)
+    if _luma(fill) > 130:
+        fill = _mix(fill, (22, 20, 28), 0.55)
+    return fill + (245,), (255, 255, 255, 255)
 
 
 def _banner(c0, c1, c2=None, pattern: str = "none"):
@@ -251,6 +306,9 @@ def _apply_pattern(img, pattern: str, *, accent: tuple[int, int, int]) -> None:
 
 
 def _fit_chip(draw, text: str, font, max_w: float) -> str:
+    text = str(text or "")
+    if max_w <= 8:
+        return "…"
     if draw.textlength(text, font=font) <= max_w:
         return text
     while len(text) > 1 and draw.textlength(text + "…", font=font) > max_w:
@@ -258,52 +316,211 @@ def _fit_chip(draw, text: str, font, max_w: float) -> str:
     return text + "…"
 
 
-def _wrap(draw, text: str, font, max_w: float, max_lines: int) -> list[str]:
-    if not text:
+def _fit_font(
+    draw,
+    text: str,
+    font_paths: list[Path],
+    *,
+    max_w: float,
+    size_max: int,
+    size_min: int,
+):
+    """幅に収まるまでフォントを縮小。収まらなければ最小サイズ＋省略。"""
+    raw = str(text or "")
+    size = int(size_max)
+    font = _load_font(font_paths, size)
+    while size > size_min:
+        font = _load_font(font_paths, size)
+        if draw.textlength(raw, font=font) <= max_w:
+            return font, raw
+        size -= 2
+    font = _load_font(font_paths, size_min)
+    return font, _fit_chip(draw, raw, font, max_w)
+
+
+def _wrap_all(draw, text: str, font, max_w: float) -> list[str]:
+    """全文を幅内で折り返す（省略しない）。"""
+    raw = " ".join(str(text or "").split())
+    if not raw:
         return []
-    # Modal の段落入力は改行を含む。textlength は複数行不可なので先にバラす
-    flat = (text or "").replace("\r\n", "\n").replace("\r", "\n")
-    source_chars = flat.replace("\n", "")
+    if max_w <= 8:
+        return [raw]
     lines: list[str] = []
-    overflow = False
-    for para in flat.split("\n"):
-        if len(lines) >= max_lines:
-            overflow = True
-            break
-        if para == "":
-            if lines and lines[-1] != "":
-                lines.append("")
+    buf = ""
+    for ch in raw:
+        trial = buf + ch
+        if draw.textlength(trial, font=font) <= max_w:
+            buf = trial
             continue
-        buf = ""
-        for ch in para:
-            if len(lines) >= max_lines:
-                overflow = True
-                break
-            trial = buf + ch
-            if draw.textlength(trial, font=font) <= max_w:
-                buf = trial
-                continue
-            if buf:
-                lines.append(buf)
+        if buf:
+            lines.append(buf)
             buf = ch
-        else:
-            if len(lines) < max_lines and buf:
+            # 1文字でも幅超過ならその文字だけで行にする
+            if draw.textlength(buf, font=font) > max_w:
                 lines.append(buf)
-            elif buf:
-                overflow = True
-            continue
-        break
-    while lines and lines[-1] == "":
-        lines.pop()
-    joined = "".join(x for x in lines if x)
-    if overflow or len(joined) < len(source_chars):
-        if not lines:
-            return []
-        last = lines[-1]
-        while len(last) > 1 and draw.textlength(last + "…", font=font) > max_w:
-            last = last[:-1]
-        lines[-1] = (last[:-1] if last.endswith("…") else last) + "…"
-    return lines[:max_lines]
+                buf = ""
+        else:
+            lines.append(ch)
+            buf = ""
+    if buf:
+        lines.append(buf)
+    return lines
+
+
+def _wrap_lines(
+    draw,
+    text: str,
+    font,
+    max_w: float,
+    *,
+    max_lines: int = 2,
+) -> list[str]:
+    """1行幅に収まるよう折り返し。溢れたら最終行を…。"""
+    full = _wrap_all(draw, text, font, max_w)
+    if not full or max_lines < 1:
+        return []
+    if len(full) <= max_lines:
+        return full
+    kept = full[: max_lines - 1]
+    rest = "".join(full[max_lines - 1 :])
+    kept.append(_fit_chip(draw, rest, font, max_w))
+    return kept
+
+
+def _block_height(
+    draw,
+    *,
+    label: str,
+    lines: list[str],
+    font_label,
+    font_value,
+    line_gap: int,
+) -> int:
+    lab_bb = draw.textbbox((0, 0), label, font=font_label)
+    lab_h = lab_bb[3] - lab_bb[1]
+    value_h = 0
+    for i, line in enumerate(lines):
+        lb = draw.textbbox((0, 0), line, font=font_value)
+        value_h += lb[3] - lb[1]
+        if i + 1 < len(lines):
+            value_h += line_gap
+    return int(lab_h + 8 + max(value_h, 1))
+
+
+def _fit_profile_fields(
+    draw,
+    fields: list[tuple[str, str, list]],
+    *,
+    content_w: float,
+    avail_h: float,
+) -> tuple[list[tuple[str, list[str], object, object, int]], int, int]:
+    """項目をエリア内に収める。フォントを下げて全文表示を優先する。
+
+    戻り値: ([(label, lines, font_label, font_value, block_h), ...], line_gap, row_gap)
+    """
+    empty: tuple[list[tuple[str, list[str], object, object, int]], int, int] = ([], 8, 18)
+    if not fields or avail_h <= 24:
+        return empty
+
+    size_v, size_l = 36, 26
+    # 肩書き3＋シール帯でも40字×3が収まるよう下限を低めに
+    size_v_min, size_l_min = 12, 10
+    # row_gap 下限: 項目下線＋文字との隙間を行間に描くため（フィット後に広げない）
+    line_gap, row_gap = 8, 20
+    row_gap_min = 16
+
+    def measure(sv: int, sl: int, lg: int, rg: int):
+        laid: list[tuple[str, list[str], object, object, int]] = []
+        total = 0
+        for lab, val, paths in fields:
+            fl = _load_font(_FONT_UI, sl)
+            fv = _load_font(paths, sv)
+            lines = _wrap_all(draw, val, fv, content_w)
+            if not lines:
+                continue
+            bh = _block_height(
+                draw, label=lab, lines=lines, font_label=fl, font_value=fv, line_gap=lg
+            )
+            if laid:
+                total += rg
+            total += bh
+            laid.append((lab, lines, fl, fv, bh))
+        return laid, total
+
+    laid, total = measure(size_v, size_l, line_gap, row_gap)
+    while total > avail_h and (size_v > size_v_min or size_l > size_l_min):
+        if size_v > size_v_min:
+            size_v -= 2
+        if size_l > size_l_min and size_l > size_v - 10:
+            size_l = max(size_l_min, size_l - 2)
+        laid, total = measure(size_v, size_l, line_gap, row_gap)
+
+    while total > avail_h and (line_gap > 2 or row_gap > row_gap_min):
+        if line_gap > 2:
+            line_gap -= 1
+        if row_gap > row_gap_min:
+            row_gap -= 2
+        laid, total = measure(size_v, size_l, line_gap, row_gap)
+
+    # 最小でも収まらない稀ケースだけ末尾省略（通常の40字×3では到達しない）
+    if total > avail_h and laid:
+        capped: list[tuple[str, list[str], object, object, int]] = []
+        used = 0.0
+        for lab, lines, fl, fv, _bh in laid:
+            rg = row_gap if capped else 0
+            remain = avail_h - used - rg
+            if remain < 20:
+                break
+            keep = list(lines)
+            bh = _block_height(
+                draw, label=lab, lines=keep, font_label=fl, font_value=fv, line_gap=line_gap
+            )
+            while bh > remain and len(keep) > 1:
+                overflow = keep[-1]
+                keep = keep[:-1]
+                keep[-1] = _fit_chip(draw, keep[-1] + overflow, fv, content_w)
+                bh = _block_height(
+                    draw, label=lab, lines=keep, font_label=fl, font_value=fv, line_gap=line_gap
+                )
+            if bh > remain:
+                keep = [_fit_chip(draw, "".join(lines), fv, content_w)]
+                bh = _block_height(
+                    draw, label=lab, lines=keep, font_label=fl, font_value=fv, line_gap=line_gap
+                )
+                if bh > remain:
+                    break
+            used += rg + bh
+            capped.append((lab, keep, fl, fv, bh))
+        return capped, line_gap, row_gap
+
+    return laid, line_gap, row_gap
+
+
+def _seal_centers(
+    *,
+    text_x: float,
+    content_w: float,
+    count: int,
+    seal_size: int,
+) -> tuple[list[float], int]:
+    """自己紹介エリア幅を5分割し、中央3つ分にシールを均等配置。
+
+    戻り値: (各シール中心x, 実際のシールサイズ)
+    """
+    if count <= 0:
+        return [], seal_size
+    band_w = max(1.0, content_w * 3.0 / 5.0)
+    band_left = text_x + (content_w - band_w) / 2.0
+    gap_min = 8
+    if count == 1:
+        size = max(1, min(seal_size, int(band_w)))
+        return [band_left + band_w / 2.0], size
+    # 重ならない最大辺（帯幅と隙間から）。下限で帯をはみ出させない
+    max_size = int((band_w - gap_min * (count - 1)) / count)
+    size = max(1, min(seal_size, max_size))
+    span = band_w - size
+    step = span / (count - 1)
+    return [band_left + size / 2.0 + i * step for i in range(count)], size
 
 
 def _avatar_from_bytes(raw: bytes | None, size: int, accent: tuple[int, int, int]):
@@ -328,7 +545,10 @@ def _avatar_from_bytes(raw: bytes | None, size: int, accent: tuple[int, int, int
 def render_profile_card(
     *,
     display_name: str,
-    intro: str,
+    games: str = "",
+    activity: str = "",
+    blurb: str = "",
+    intro: str = "",  # 旧互換（blurb 未指定時のフォールバック）
     accent_rgb: tuple[int, int, int] | None,
     bg_id: str,
     frame_id: str,
@@ -338,32 +558,39 @@ def render_profile_card(
 ) -> bytes:
     from PIL import Image, ImageDraw, ImageFilter
 
+    from fanpoint import messages as msg
+
     accent = accent_rgb or (180, 180, 190)
     bg = BUILTIN_BACKGROUNDS.get(bg_id) or BUILTIN_BACKGROUNDS[BG_NONE]
     c0, c1, c2 = bg[2]
     pattern = bg[3] if len(bg) > 3 else "none"
-    # 明るい背景は文字色を暗くする
-    light = (c0[0] + c0[1] + c0[2]) / 3 > 160
+    light = _bg_is_light(c0, c1, c2)
+    chip_fill, chip_fg = _contrast_chip(accent)
 
     base = _banner(c0, c1, c2, pattern=pattern)
     glass = Image.new("RGBA", (WIDTH, HEIGHT), (0, 0, 0, 0))
     gdraw = ImageDraw.Draw(glass)
     if light:
-        gdraw.rounded_rectangle((28, 28, WIDTH - 29, HEIGHT - 29), radius=28, fill=(255, 255, 255, 55))
-        gdraw.rounded_rectangle((28, 28, 44, HEIGHT - 29), radius=8, fill=accent + (180,))
-        name_fill = accent + (255,)
-        bio_fill = (55, 50, 60, 235)
-        chip_fill = (accent[0], accent[1], accent[2], 230)
-        chip_fg = (255, 255, 255, 255)
+        # 全体は薄く、文字帯は濃いスクラムで模様を抑える
+        gdraw.rounded_rectangle((28, 28, WIDTH - 29, HEIGHT - 29), radius=28, fill=(255, 255, 255, 40))
+        gdraw.rounded_rectangle((28, 28, 44, HEIGHT - 29), radius=8, fill=accent + (200,))
+        name_fill = (40, 36, 48, 255)
+        bio_fill = (45, 42, 52, 245)
+        label_fill = (80, 75, 90, 235)
+        rule_fill = _mix(accent, (70, 65, 80), 0.45) + (120,)
+        halo = (255, 255, 255, 170)
         ring = _mix(accent, (255, 255, 255), 0.35)
+        text_panel = (255, 255, 255, 150)
     else:
-        gdraw.rounded_rectangle((28, 28, WIDTH - 29, HEIGHT - 29), radius=28, fill=(10, 12, 18, 120))
+        gdraw.rounded_rectangle((28, 28, WIDTH - 29, HEIGHT - 29), radius=28, fill=(10, 12, 18, 100))
         gdraw.rounded_rectangle((28, 28, 44, HEIGHT - 29), radius=8, fill=accent + (200,))
         name_fill = (255, 255, 255, 255)
-        bio_fill = (220, 225, 235, 235)
-        chip_fill = (accent[0], accent[1], accent[2], 200)
-        chip_fg = (255, 255, 255, 255)
+        bio_fill = (235, 238, 245, 245)
+        label_fill = (190, 195, 210, 230)
+        rule_fill = _mix(accent, (220, 225, 240), 0.55) + (100,)
+        halo = (0, 0, 0, 160)
         ring = _mix(accent, (255, 255, 255), 0.45)
+        text_panel = (8, 10, 16, 150)
 
     image = Image.alpha_composite(base, glass)
     draw = ImageDraw.Draw(image)
@@ -379,45 +606,109 @@ def render_profile_card(
 
     text_x = ax + avatar_size + 48
     content_right = WIDTH - 56
-    content_w = content_right - text_x
-    font_name = _load_font(_FONT_NAME, 56)
-    font_chip = _load_font(_FONT_UI, 22)
-    font_bio = _load_font(_FONT_BIO, 28)
+    content_w = max(120, content_right - text_x)
+    # 文字カラム背面のパネル（グラデ／模様との被り対策）
+    panel = Image.new("RGBA", (WIDTH, HEIGHT), (0, 0, 0, 0))
+    ImageDraw.Draw(panel).rounded_rectangle(
+        (text_x - 28, 40, WIDTH - 40, HEIGHT - 40),
+        radius=24,
+        fill=text_panel,
+    )
+    image.alpha_composite(panel)
+    draw = ImageDraw.Draw(image)
 
-    name = (display_name or "メンバー")[:32]
-    draw.text((text_x, 88), name, font=font_name, fill=name_fill)
+    font_chip = _load_font(_FONT_UI, 24)
 
-    chip_x, chip_y = text_x, 158
+    display = (display_name or "メンバー").strip() or "メンバー"
+    font_name, name = _fit_font(
+        draw, display, _FONT_NAME, max_w=content_w, size_max=58, size_min=32
+    )
+    name_bbox = draw.textbbox((0, 0), name, font=font_name)
+    name_h = name_bbox[3] - name_bbox[1]
+    name_y = 64
+    _text_halo(draw, (text_x, name_y), name, font=font_name, fill=name_fill, halo=halo)
+
+    chip_y = name_y + name_h + 20
+    chip_h = 0
+    chip_x = text_x
     for title in shoulder_labels[: cfg.FANPOINT_CARD_SHOULDER_MAX]:
-        fitted = _fit_chip(draw, title, font_chip, 150)
+        left = content_right - chip_x
+        if left < 56:
+            break
+        fitted = _fit_chip(draw, title, font_chip, max(24, left - 36))
         bbox = draw.textbbox((0, 0), fitted, font=font_chip)
         tw, th = bbox[2] - bbox[0], bbox[3] - bbox[1]
         w, h = int(tw + 32), int(th + 16)
-        draw.rounded_rectangle((chip_x, chip_y, chip_x + w, chip_y + h), radius=h // 2, fill=chip_fill)
+        if chip_x + w > content_right:
+            break
+        draw.rounded_rectangle(
+            (chip_x, chip_y, chip_x + w, chip_y + h),
+            radius=h // 2,
+            fill=chip_fill,
+        )
         draw.text((chip_x + 16, chip_y + 7), fitted, font=font_chip, fill=chip_fg)
         chip_x += w + 12
-
-    seal_size = 88
-    gap = 16
-    seal_band_y = HEIGHT - 36 - seal_size
-    intro_y = 222
-    line_h = 36
-    max_lines = max(1, min(6, (seal_band_y - intro_y - 20) // line_h))
-    intro = (intro or "")[: int(cfg.FANPOINT_CARD_INTRO_MAX)]
-    for i, line in enumerate(_wrap(draw, intro, font_bio, content_w - 8, max_lines)):
-        draw.text((text_x, intro_y + i * line_h), line, font=font_bio, fill=bio_fill)
+        chip_h = max(chip_h, h)
 
     seals = [s for s in seal_ids[: cfg.FANPOINT_CARD_SEAL_MAX] if s]
+    # カード上の表示サイズ（素材は FANPOINT_SEAL_SIZE_PX。ここはレイアウト用）
+    seal_size_pref = 112  # 旧80の約1.4倍（1.3〜1.5倍のあいだ）
+    # シール有無で項目エリア下端を変える（無い分は文字に使う）
+    seal_band_y = (HEIGHT - 32 - seal_size_pref) if seals else (HEIGHT - 40)
+    fields_top = chip_y + (chip_h + 28 if chip_h else 16)
+    # 末尾項目の下線＋文字隙間分を確保
+    avail_h = max(40.0, float(seal_band_y - 24 - fields_top))
+
+    games_s = _clip_field(games, cfg.FANPOINT_CARD_GAMES_MAX)
+    activity_s = _clip_field(activity, cfg.FANPOINT_CARD_ACTIVITY_MAX)
+    blurb_s = _clip_field(blurb or intro, cfg.FANPOINT_CARD_BLURB_MAX)
+    field_specs: list[tuple[str, str, list]] = []
+    if games_s:
+        field_specs.append((msg.MSG_CARD_LABEL_GAMES, games_s, _FONT_UI))
+    if activity_s:
+        field_specs.append((msg.MSG_CARD_LABEL_ACTIVITY, activity_s, _FONT_UI))
+    if blurb_s:
+        field_specs.append((msg.MSG_CARD_LABEL_BLURB, blurb_s, _FONT_BIO))
+
+    laid, line_gap, row_gap = _fit_profile_fields(
+        draw, field_specs, content_w=content_w, avail_h=avail_h
+    )
+    row_y = fields_top
+    for i, (lab, lines, fl, fv, block_h) in enumerate(laid):
+        if i:
+            row_y += row_gap
+        lab_bb = draw.textbbox((0, 0), lab, font=fl)
+        lab_h = lab_bb[3] - lab_bb[1]
+        _text_halo(draw, (text_x, row_y), lab, font=fl, fill=label_fill, halo=halo)
+        vy = row_y + lab_h + 8
+        for line in lines:
+            _text_halo(draw, (text_x, vy), line, font=fv, fill=bio_fill, halo=halo)
+            lb = draw.textbbox((0, 0), line, font=fv)
+            vy += lb[3] - lb[1] + line_gap
+        row_y += block_h
+        # 項目ごとの下線（文字との隙間を空ける）
+        uy = int(row_y + 12)
+        draw.line((text_x, uy, text_x + content_w, uy), fill=rule_fill, width=2)
+        # アクセントの細いマーク（左端）
+        mark = accent + (200,)
+        draw.line((text_x, uy, text_x + 36, uy), fill=mark, width=3)
+
     if seals:
-        cy = seal_band_y + seal_size // 2
-        sx = text_x
-        for i, sid in enumerate(seals):
+        centers, seal_size = _seal_centers(
+            text_x=text_x,
+            content_w=content_w,
+            count=len(seals),
+            seal_size=seal_size_pref,
+        )
+        cy = HEIGHT - 32 - seal_size // 2
+        for sid, cx in zip(seals, centers, strict=False):
             seal_im = seal_mod.load_seal_image(sid)
             if seal_im is None:
                 continue
             seal_im = seal_im.resize((seal_size, seal_size), Image.Resampling.LANCZOS)
-            cx = sx + seal_size // 2 + i * (seal_size + gap)
-            image.alpha_composite(seal_im, (cx - seal_size // 2, cy - seal_size // 2))
+            image.alpha_composite(
+                seal_im, (int(cx - seal_size / 2), int(cy - seal_size / 2))
+            )
 
     fid = frame_id if frame_id in BUILTIN_FRAMES else FRAME_NONE
     _draw_frame(draw, BUILTIN_FRAMES[fid][2], accent)
@@ -606,7 +897,10 @@ def confirm_and_save(
     store: FanpointStore,
     user_id: int,
     *,
-    intro: str,
+    games: str = "",
+    activity: str = "",
+    blurb: str = "",
+    intro: str = "",  # 旧互換
     bg_id: str,
     frame_id: str,
     seal_ids: list[str],
@@ -621,7 +915,9 @@ def confirm_and_save(
         bg_id = BG_NONE
     if frame_id not in BUILTIN_FRAMES:
         frame_id = FRAME_NONE
-    intro_s = (intro or "")[: int(cfg.FANPOINT_CARD_INTRO_MAX)]
+    games_s = _clip_field(games, cfg.FANPOINT_CARD_GAMES_MAX)
+    activity_s = _clip_field(activity, cfg.FANPOINT_CARD_ACTIVITY_MAX)
+    blurb_s = _clip_field(blurb or intro, cfg.FANPOINT_CARD_BLURB_MAX)
     created = bool(card.get("created"))
     if created:
         price = int(cfg.FANPOINT_CARD_REGEN_PRICE)
@@ -630,7 +926,10 @@ def confirm_and_save(
         user = store.user(user_id)
         card = ensure_card(user)
     card["created"] = True
-    card["intro"] = intro_s
+    card["games"] = games_s
+    card["activity"] = activity_s
+    card["blurb"] = blurb_s
+    card["intro"] = blurb_s  # 旧キー互換（読み出しは ensure_card で移行）
     card["bg_id"] = bg_id
     card["frame_id"] = frame_id
     card["seal_ids"] = clean_seals

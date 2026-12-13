@@ -1,4 +1,4 @@
-"""みんなの書いた絵：募集モーダル・審査 View。"""
+"""みんなの作品：募集モーダル・審査 View。"""
 
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ from fanpoint import messages as msg
 from fanpoint import questions
 from fanpoint.review_claim import claim_holder_id
 from fanpoint.storage import get_store
-from fanpoint.textfmt import labeled_quote
+from fanpoint.textfmt import labeled_plain
 from logging_config import get_logger
 from config import MSG_WORKING
 from replies import defer_component_ephemeral, defer_ephemeral, edit_original, send_ephemeral
@@ -48,6 +48,20 @@ def _member_label(
         name = getattr(fallback, "display_name", None) or getattr(fallback, "name", None)
         return questions.member_label(str(name or ""), user_id)
     return questions.member_label(None, user_id)
+
+
+def _public_sender_label(
+    row: dict,
+    guild: discord.Guild | None,
+    *,
+    fallback: discord.abc.User | discord.Member | None = None,
+) -> str:
+    """審査CH向け公開名。匿名希望なら実名を出さない（質問箱と同型）。"""
+    if bool(row.get("anonymous")):
+        return msg.MSG_ART_AUTHOR_ANON
+    return _member_label(
+        guild, int(row.get("user_id") or 0), fallback=fallback
+    )
 
 
 class StaffArtSubmitView(discord.ui.View):
@@ -115,9 +129,7 @@ def build_zip_staff_content(
         )
     return msg.MSG_ART_SUBMIT_STAFF_ZIP_BODY.format(
         id=row.get("id"),
-        sender=_member_label(
-            guild, int(row.get("user_id") or 0), fallback=sender_fallback
-        ),
+        sender=_public_sender_label(row, guild, fallback=sender_fallback),
         count=len(files),
         claimer_line=claimer_line,
         file_list=_zip_file_list_text(row),
@@ -154,6 +166,14 @@ async def _edit_zip_staff_message(
 class ArtSubmitModal(discord.ui.Modal):
     def __init__(self) -> None:
         super().__init__(title=msg.MSG_ART_SUBMIT_MODAL_TITLE)
+        self.anon_cb = discord.ui.Checkbox(default=False)
+        self.add_item(
+            discord.ui.Label(
+                text=msg.MSG_ART_SUBMIT_MODAL_ANON,
+                description=msg.MSG_ART_SUBMIT_MODAL_ANON_DESC,
+                component=self.anon_cb,
+            )
+        )
         self.file_up = discord.ui.FileUpload(
             custom_id="fanpoint:art:submit:file",
             min_values=1,
@@ -195,7 +215,7 @@ class ArtSubmitModal(discord.ui.Modal):
         try:
             raw = await att.read()
         except Exception:
-            logger.exception("絵募集添付の読み込み失敗 code=FP-ART-SUBMIT-FILE-01")
+            logger.exception("作品募集添付の読み込み失敗 code=FP-ART-SUBMIT-FILE-01")
             await send_ephemeral(interaction, msg.MSG_ART_SUBMIT_BAD_FILE, persist=True)
             return
 
@@ -208,6 +228,7 @@ class ArtSubmitModal(discord.ui.Modal):
             filename=att.filename or "upload.bin",
             content_type=att.content_type,
             raw=raw,
+            anonymous=bool(self.anon_cb.value),
         )
         if prepared.status == "excluded":
             await send_ephemeral(interaction, msg.MSG_ART_SUBMIT_EXCLUDED)
@@ -286,12 +307,12 @@ class ArtSubmitModal(discord.ui.Modal):
                 try:
                     files.append(discord.File(path, filename=name))
                 except Exception:
-                    logger.exception("絵募集プレビュー添付失敗 path=%s", path)
+                    logger.exception("作品募集プレビュー添付失敗 path=%s", path)
         else:
             staff_text = msg.MSG_ART_SUBMIT_STAFF.format(
                 id=prepared.submission_id,
-                sender=_member_label(
-                    guild, interaction.user.id, fallback=interaction.user
+                sender=_public_sender_label(
+                    row, guild, fallback=interaction.user
                 ),
                 count=prepared.image_count,
                 title_line=msg.MSG_ART_SUBMIT_STAFF_TITLE.format(title=prepared.title),
@@ -302,7 +323,7 @@ class ArtSubmitModal(discord.ui.Modal):
                 try:
                     files.append(discord.File(path, filename=name))
                 except Exception:
-                    logger.exception("絵募集プレビュー添付失敗 path=%s", path)
+                    logger.exception("作品募集プレビュー添付失敗 path=%s", path)
 
         try:
             send_kwargs: dict = {
@@ -314,7 +335,7 @@ class ArtSubmitModal(discord.ui.Modal):
                 send_kwargs["files"] = files
             sent = await staff_ch.send(**send_kwargs)
         except discord.HTTPException:
-            logger.exception("絵募集スタッフ投稿失敗 code=FP-ART-SUBMIT-01")
+            logger.exception("作品募集スタッフ投稿失敗 code=FP-ART-SUBMIT-01")
             submits.abort_pending(store, prepared.submission_id)
             await send_ephemeral(
                 interaction,
@@ -329,11 +350,16 @@ class ArtSubmitModal(discord.ui.Modal):
             if prepared.from_zip
             else msg.MSG_ART_SUBMIT_SENT_TITLE.format(title=prepared.title)
         )
+        visibility_line = (
+            msg.MSG_ART_SUBMIT_SENT_ANON
+            if prepared.anonymous
+            else msg.MSG_ART_SUBMIT_SENT_NAMED
+        )
         await send_ephemeral(
             interaction,
             msg.MSG_ART_SUBMIT_SENT.format(
                 count=prepared.image_count,
-                title_line=user_title_line,
+                title_line=f"{user_title_line}\n{visibility_line}",
             ),
             persist=True,
         )
@@ -444,18 +470,18 @@ async def _finalize_zip_review(
     if accepted_n == 0 and rejected_n > 0:
         staff_done = msg.MSG_ART_SUBMIT_STAFF_REJECTED.format(
             id=sid,
-            sender=_member_label(guild, sender_id),
+            sender=_public_sender_label(row, guild),
             reviewer=_member_label(
                 guild, interaction.user.id, fallback=interaction.user
             ),
-            reason_block=labeled_quote(
+            reason_block=labeled_plain(
                 "■却下理由", (reject_reason or "").strip() or "却下"
             ),
         )
     else:
         staff_done = msg.MSG_ART_SUBMIT_STAFF_ZIP_DONE.format(
             id=sid,
-            sender=_member_label(guild, sender_id),
+            sender=_public_sender_label(row, guild),
             reviewer=_member_label(
                 guild, interaction.user.id, fallback=interaction.user
             ),
@@ -479,8 +505,8 @@ async def _finalize_zip_review(
             log_message_gone_or_http(
                 logger,
                 exc,
-                gone=f"絵募集zip確定: スタッフ投稿なし id={target.id}",
-                other=f"絵募集zip確定メッセージ更新失敗 id={target.id}",
+                gone=f"作品募集zip確定: スタッフ投稿なし id={target.id}",
+                other=f"作品募集zip確定メッセージ更新失敗 id={target.id}",
             )
 
     dm_ok = await _dm_zip_result(
@@ -490,6 +516,7 @@ async def _finalize_zip_review(
         accepted_subject=accept_subject if accepted_n else "",
         rejected_subject=reject_subject if rejected_n else "",
         reject_reason=(reject_reason or "").strip() if rejected_n else "",
+        points_granted=int(result.points_granted or 0),
     )
     dm_line = msg.MSG_ART_SUBMIT_DM_OK if dm_ok else msg.MSG_ART_SUBMIT_DM_FAIL
     text = msg.MSG_ART_SUBMIT_ACCEPT_OK.format(
@@ -737,7 +764,7 @@ class _AcceptButton(discord.ui.Button):
         ids_s = ", ".join(f"`{i}`" for i in result.art_ids) or "—"
         staff_done = msg.MSG_ART_SUBMIT_STAFF_ACCEPTED.format(
             id=row["id"],
-            sender=_member_label(guild, sender_id),
+            sender=_public_sender_label(row, guild),
             reviewer=_member_label(
                 guild, interaction.user.id, fallback=interaction.user
             ),
@@ -757,13 +784,14 @@ class _AcceptButton(discord.ui.Button):
             log_message_gone_or_http(
                 logger,
                 exc,
-                gone=f"絵募集採用: スタッフ投稿なし id={interaction.message.id}",
-                other=f"絵募集採用メッセージ更新失敗 id={interaction.message.id}",
+                gone=f"作品募集採用: スタッフ投稿なし id={interaction.message.id}",
+                other=f"作品募集採用メッセージ更新失敗 id={interaction.message.id}",
             )
         dm_ok = await _dm_accept(
             interaction.client,
             sender_id,
             subject=subject,
+            points_granted=int(result.points_granted or 0),
         )
         dm_line = (
             msg.MSG_ART_SUBMIT_ACCEPT_DM_OK
@@ -916,6 +944,7 @@ class _RejectOtherModal(discord.ui.Modal):
             style=discord.TextStyle.paragraph,
             required=True,
             max_length=200,
+            placeholder=msg.MSG_ART_SUBMIT_REJECT_OTHER_PH,
         )
         self.add_item(self.reason_in)
 
@@ -966,7 +995,7 @@ class _RejectConfirmButton(discord.ui.Button["RejectReasonView"]):
                 view=None,
             )
         except discord.HTTPException:
-            logger.warning("絵募集却下UIの更新に失敗しました id=%s", self.parent_view.submission_id)
+            logger.warning("作品募集却下UIの更新に失敗しました id=%s", self.parent_view.submission_id)
             return
         store = get_store()
         sid = self.parent_view.submission_id
@@ -1004,11 +1033,11 @@ class _RejectConfirmButton(discord.ui.Button["RejectReasonView"]):
         sender_id = int(updated.get("user_id") or 0)
         staff_done = msg.MSG_ART_SUBMIT_STAFF_REJECTED.format(
             id=sid,
-            sender=_member_label(guild, sender_id),
+            sender=_public_sender_label(updated, guild),
             reviewer=_member_label(
                 guild, interaction.user.id, fallback=interaction.user
             ),
-            reason_block=labeled_quote("■却下理由", reason),
+            reason_block=labeled_plain("■却下理由", reason),
         )
         try:
             # 審査画像は残す（N日後に定期掃除）。ボタンだけ外す
@@ -1026,11 +1055,11 @@ class _RejectConfirmButton(discord.ui.Button["RejectReasonView"]):
                 logger,
                 exc,
                 gone=(
-                    f"絵募集却下: スタッフ投稿なしのため更新をスキップしました "
+                    f"作品募集却下: スタッフ投稿なしのため更新をスキップしました "
                     f"code=FP-ART-SUBMIT-REJECT-01 id={mid}"
                 ),
                 other=(
-                    f"絵募集却下メッセージの更新に失敗しました "
+                    f"作品募集却下メッセージの更新に失敗しました "
                     f"code=FP-ART-SUBMIT-REJECT-01 id={mid}"
                 ),
             )
@@ -1068,29 +1097,34 @@ async def _dm_zip_result(
     accepted_subject: str,
     rejected_subject: str,
     reject_reason: str,
+    points_granted: int = 0,
 ) -> bool:
     """zip審査結果を1通のDMにまとめる。"""
     if not user_id:
         return False
-    from fanpoint.textfmt import quote_titled
-
     reason_block = ""
     if reject_reason.strip():
         reason_block = (
             "\n"
-            + labeled_quote(msg.MSG_ART_SUBMIT_ZIP_DM_REASON, reject_reason.strip())
+            + labeled_plain(msg.MSG_ART_SUBMIT_ZIP_DM_REASON, reject_reason.strip())
             + "\n"
         )
+    pts_line = (
+        msg.MSG_ART_SUBMIT_ZIP_DM_PTS.format(pts=int(points_granted))
+        if int(points_granted) > 0
+        else ""
+    )
     body = msg.MSG_ART_SUBMIT_ZIP_DM.format(
-        sent_block=quote_titled(
+        pts_line=pts_line,
+        sent_block=labeled_plain(
             msg.MSG_ART_SUBMIT_ZIP_DM_SENT,
             _names_block(sent_names),
         ),
-        accepted_block=quote_titled(
+        accepted_block=labeled_plain(
             msg.MSG_ART_SUBMIT_ZIP_DM_ACCEPTED,
             accepted_subject.strip() or msg.MSG_ART_SUBMIT_ZIP_DM_NONE,
         ),
-        rejected_block=quote_titled(
+        rejected_block=labeled_plain(
             msg.MSG_ART_SUBMIT_ZIP_DM_REJECTED,
             rejected_subject.strip() or msg.MSG_ART_SUBMIT_ZIP_DM_NONE,
         ),
@@ -1101,7 +1135,7 @@ async def _dm_zip_result(
         await user.send(body)
         return True
     except discord.HTTPException:
-        logger.info("絵募集zip結果DM失敗 user=%s", user_id)
+        logger.info("作品募集zip結果DM失敗 user=%s", user_id)
         return False
 
 
@@ -1110,13 +1144,18 @@ async def _dm_accept(
     user_id: int,
     *,
     subject: str,
+    points_granted: int = 0,
 ) -> bool:
     if not user_id:
         return False
-    from fanpoint.textfmt import quote_titled
-
+    pts_line = (
+        msg.MSG_ART_SUBMIT_ACCEPT_DM_PTS.format(pts=int(points_granted))
+        if int(points_granted) > 0
+        else ""
+    )
     body = msg.MSG_ART_SUBMIT_ACCEPT_DM.format(
-        subject_block=quote_titled(
+        pts_line=pts_line,
+        subject_block=labeled_plain(
             msg.MSG_ART_SUBMIT_ACCEPT_DM_SUBJECT,
             subject,
         ),
@@ -1126,7 +1165,7 @@ async def _dm_accept(
         await user.send(body)
         return True
     except discord.HTTPException:
-        logger.info("絵募集採用DM失敗 user=%s", user_id)
+        logger.info("作品募集採用DM失敗 user=%s", user_id)
         return False
 
 
@@ -1139,19 +1178,17 @@ async def _dm_reject(
 ) -> bool:
     if not user_id:
         return False
-    from fanpoint.textfmt import quote_titled
-
     body = msg.MSG_ART_SUBMIT_REJECT_DM.format(
-        subject_block=quote_titled(
+        subject_block=labeled_plain(
             msg.MSG_ART_SUBMIT_REJECT_DM_SUBJECT,
             subject,
         ),
-        reason_block=labeled_quote("■却下理由", reason),
+        reason_block=labeled_plain("■却下理由", reason),
     )
     try:
         user = client.get_user(user_id) or await client.fetch_user(user_id)
         await user.send(body)
         return True
     except discord.HTTPException:
-        logger.info("絵募集却下DM失敗 user=%s", user_id)
+        logger.info("作品募集却下DM失敗 user=%s", user_id)
         return False

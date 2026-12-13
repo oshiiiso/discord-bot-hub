@@ -16,7 +16,7 @@ logger = get_logger(__name__)
 
 DEMO_PREFIX = "demo-seal-"
 
-# (id, label, theme, price, gift_only, fill_rgb)
+# (id, label, category, price, gift_only, fill_rgb)
 _DEMO_SEALS: list[tuple[str, str, str, int, bool, tuple[int, int, int]]] = [
     (f"{DEMO_PREFIX}veteran", "古参（仮）", "古参", 0, True, (120, 90, 40)),
     (f"{DEMO_PREFIX}genshin", "原神（仮）", "ゲーム", 15, False, (40, 110, 140)),
@@ -49,7 +49,7 @@ def seed_demo_seals_if_enabled() -> int:
     catalog = get_catalog()
     added = 0
     refreshed = 0
-    for sid, label, theme, price, gift_only, fill in _DEMO_SEALS:
+    for sid, label, category, price, gift_only, fill in _DEMO_SEALS:
         raw = _make_badge_png(fill)
         existing = catalog.get(sid)
         if existing is not None:
@@ -60,6 +60,8 @@ def seed_demo_seals_if_enabled() -> int:
             # 既存 demo の gift_only も揃える
             existing["gift_only"] = bool(gift_only)
             existing["price"] = int(price)
+            existing["category"] = category
+            existing.pop("theme", None)
             catalog.upsert(existing)
             refreshed += 1
             continue
@@ -68,7 +70,7 @@ def seed_demo_seals_if_enabled() -> int:
             filename=f"{sid}.png",
             label=label,
             price=price,
-            theme=theme,
+            category=category,
             item_id=sid,
             gift_only=gift_only,
         )

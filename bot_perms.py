@@ -76,6 +76,14 @@ SEND_AND_MANAGE = (
     "embed_links",
     "manage_messages",
 )
+# FanCode 一覧＋追加時ロールメンション通知
+SEND_FANCODE = (
+    "view_channel",
+    "send_messages",
+    "embed_links",
+    "manage_messages",
+    "mention_everyone",
+)
 # 余剰判定の対象（送信・埋め込み等はカテゴリ一括付与が多くノイズになるので除外）
 SURPLUS_WATCH = (
     "add_reactions",
@@ -392,7 +400,7 @@ def collect_channel_audit_targets() -> tuple[list[ChannelAuditTarget], list[str]
             _add(
                 f"FanCode:{conf['name']}",
                 int(conf.get("channel_id") or 0),
-                SEND_AND_MANAGE,
+                SEND_FANCODE,
                 env_name=fancode_envs.get(key, f"{key.upper()}_CHANNEL_ID"),
             )
 
@@ -704,16 +712,16 @@ def format_bot_perms_audit(audit: BotPermsAudit, *, max_len: int = 1900) -> str:
             else:
                 lines.append(f"  失敗: {c.detail}")
             if c.extra:
-                lines.append(f"  余剰権限: {format_perm_labels(c.extra)}")
+                lines.append(f"  余剰: {format_perm_labels(c.extra)}")
             lines.append(f"  id: {c.channel_id}")
     if extra_chs:
-        lines.append("チャンネル（余剰・この用途では不要）:")
+        # 不足より短く（1行／CH。場所・idは省略）
+        lines.append(f"余剰（任意）: {len(extra_chs)}件")
         for c in extra_chs:
-            lines.append(_audit_purpose_line(c))
-            if c.place:
-                lines.append(f"  場所: {c.place}")
-            lines.append(f"  余剰権限: {format_perm_labels(c.extra)}")
-            lines.append(f"  id: {c.channel_id}")
+            purpose = c.label
+            if c.hint:
+                purpose = f"{c.label}（{c.hint}）"
+            lines.append(f"・{purpose} — {format_perm_labels(c.extra)}")
     if ok_n:
         lines.append(f"チャンネル OK: {ok_n} 件")
 

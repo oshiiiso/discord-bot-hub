@@ -64,7 +64,7 @@
 
 P3 完了後の追加タスク。**初回本番反映をブロックしない**。
 
-- [ ] **Pt の見直し** … 獲得／消費／日上限・ショップ値段のバランス再検討。正本は [FANPOINT_POINTS.md](./FANPOINT_POINTS.md) → 確定後に `FANPOINT_SPEC`／env／実装を揃える
+- [ ] **Pt の見直し** … 獲得／消費／日上限・ショップ値段のバランス再検討。正本は [FANPOINT_POINTS.md](./FANPOINT_POINTS.md) → 確定後に `FANPOINT_SPEC`／env／実装を揃える。**含めたい試験運用**: 絵を送るの**採用時 Pt**（却下なし・点数／日上限もここで決める → `FANPOINT_ART_GACHA_SPEC`／実装）
 
 ## 完了
 

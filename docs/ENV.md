@@ -90,6 +90,8 @@ FANPOINT_POLL_CHANNEL_ID=...
 | `WUTHERING_CHANNEL_ID` | 鳴潮 |
 | `CHECK_INTERVAL_HOURS` | 取得間隔（時間）既定 `1` |
 | `FANCODE_NEW_BADGE_DAYS` | 一覧の 🆕／追加日を出す日数（検知日＋N日後 23:59 JST）。既定 `3` |
+| `FANCODE_ADDITION_NOTICE_DAYS` | 追加通知（ロールメンション）の自動削除日数。既定 `3` |
+| （ロール） | `GAMEROLE_ITEMS` のゲームロールを流用（可視対象にコードCH／親カテゴリ、または label を原神／スタレ／ゼンゼロ／鳴潮等に合わせる） |
 
 ---
 
@@ -147,17 +149,18 @@ Developer Portal で **Message Content / Server Members** Intent をオンにす
 | `FANPOINT_QUESTION_CHANNEL_ID` | 質問箱パネル |
 | `FANPOINT_QUESTION_STAFF_CHANNEL_ID` | 質問の運営非公開CH |
 | `FANPOINT_QUESTION_PUBLIC_CHANNEL_ID` | 質問の回答公開CH |
+| `FANPOINT_QUESTION_DM_USER_ID` | ファンレター／企画・コラボの届け先（おしーそ本人） |
 | `FANPOINT_ART_SUBMIT_STAFF_CHANNEL_ID` | 絵募集の審査CH |
 | `FANPOINT_CARD_CHANNEL_ID` | プロフィールカード投稿先 |
 
 | kind | 用途 |
 |---|---|
-| `CHAT` | 雑談など（+1／日30） |
-| `INFO` | 情報提供（+5＋リアクション） |
-| `FLEX` | スクショ・自慢（+5＋リアクション） |
+| `CHAT` | 雑談など（+1／日50） |
+| `INFO` | 情報提供（+5＋リアクション／日5投稿） |
+| `FLEX` | スクショ・自慢（+5＋リアクション／日5投稿） |
 | `BUILDCARD` | ビルドカード生成（加点なし） |
 | `NOTIFY` | 配信通知（リアクション送信のみ・30分） |
-| `GQUESTION` | ゲーム内質問（スレ作成+3／返信+2） |
+| `GQUESTION` | ゲーム内質問（スレ作成+5／返信+2・ユーザー×スレ10） |
 
 ### 5.2 ロール・絵文字（fanpoint 専用）
 
@@ -177,8 +180,14 @@ Developer Portal で **Message Content / Server Members** Intent をオンにす
 | `FANPOINT_POLL_CLOSE_HOUR` / `MINUTE` | 締め | `23` / `59` |
 | `FANPOINT_POLL_POINTS` | 投票1回の点 | `5` |
 | `FANPOINT_POLL_MENTION_EVERYONE` | 投稿時 `@everyone`（`1`／未設定＝オン、`0`＝オフ） | オン |
-| `FANPOINT_OMIKUJI_MIN` / `MAX` | おみくじ範囲 | `1`〜`1000` |
-| `FANPOINT_QUESTION_COST` | 初回無料のあと消費残Pt | `100` |
+| `FANPOINT_OPS_NOTIFY_CHANNEL_ID` | 在庫残りわずか通知先（未設定＝質問スタッフCH。絵審査には出さない） | |
+| `FANPOINT_STOCK_LOW_THRESHOLD` | ペット／絵待機・アンケートプールの残りわずか閾値 | `3` |
+| `FANPOINT_OMIKUJI_MIN` / `MAX` | おみくじ範囲 | `1`〜`50` |
+| `FANPOINT_QUESTION_COST` | 質問の消費残Pt（毎回） | `100` |
+| `FANPOINT_STREAM_REQUEST_COST` | 配信リクエスト消費残Pt | `100` |
+| `FANPOINT_LETTER_DAY_MAX` | ファンレター日上限 | `3` |
+| `FANPOINT_COLLAB_DAY_MAX` | 企画・コラボ日上限 | `2` |
+| `FANPOINT_INQUIRY_DAY_MAX` | お問い合わせ日上限 | `5` |
 | `FANPOINT_QUESTION_COOLDOWN_SECONDS` | 再送CD秒 | `60` |
 
 初期アンケートプール: `data/fanpoint_poll_seed.json`（初回起動で投入）。以降の一括は `/fanpoint poll import`（txt／json）
@@ -189,14 +198,18 @@ Developer Portal で **Message Content / Server Members** Intent をオンにす
 
 | 変数 | 既定の意味 |
 |---|---|
-| `FANPOINT_CHAT_POST` / `CHAT_DAY_MAX` | 1 / 日30 |
-| `FANPOINT_INFO_POST` / `INFO_DAY_POSTS` | 5 / 日3投稿 |
-| `FANPOINT_FLEX_POST` / `FLEX_DAY_POSTS` | 5 / 日3投稿 |
+| `FANPOINT_CHAT_POST` / `CHAT_DAY_MAX` | 1 / 日50 |
+| `FANPOINT_INFO_POST` / `INFO_DAY_POSTS` | 5 / 日5投稿 |
+| `FANPOINT_FLEX_POST` / `FLEX_DAY_POSTS` | 5 / 日5投稿 |
 | `FANPOINT_REACT_RECV` / `REACT_SEND` | 1 / 2 |
 | `FANPOINT_NOTIFY_REACTION_SECONDS` | 1800 |
-| `FANPOINT_GQUESTION_*` | スレ3・日3／返信2・日5 |
-| `FANPOINT_VC_*` | VC作成・参加 |
+| `FANPOINT_GQUESTION_*` | スレ+5・日3／返信+2・**ユーザー×スレ10**（`REPLY_PER_THREAD`） |
+| `FANPOINT_VC_*` | 作成+5・日3／在室+2・日10 |
+| `FANPOINT_OMIKUJI_MIN` / `MAX` | 1 / 50 |
 | `FANPOINT_RANK_DEBOUNCE_SECONDS` | ランキング更新デバウンス（既定 `3`） |
+| `FANPOINT_SAVE_DEBOUNCE_MS` | `fanpoint.json` 書き込みデバウンス（既定 `1000`。`0` で即時）。課金・管理・終了時は flush |
+| `FANPOINT_LEDGER_KEEP_DAYS` | 投稿／リアクション取り消し用帳簿の保持日数（既定 `90`） |
+| `FANPOINT_LEDGER_PRUNE_INTERVAL_HOURS` | 帳簿掃除の最短間隔（時間・既定 `6`） |
 
 ### 5.5 ショップ・カード・シール
 
@@ -204,13 +217,15 @@ Developer Portal で **Message Content / Server Members** Intent をオンにす
 
 | 変数 | 意味 | 既定 |
 |---|---|---|
-| `FANPOINT_COLOR_RENTAL_PRICE_DEFAULT` | 色の期間値段既定 | `50` |
-| `FANPOINT_COLOR_PRICE_DEFAULT` | 色の常設値段既定 | `150` |
-| `FANPOINT_SHOULDER_RENTAL_PRICE_DEFAULT` | 肩書きの期間値段既定 | `80` |
-| `FANPOINT_SHOULDER_PRICE_DEFAULT` | 肩書きの常設値段既定 | `240` |
+| `FANPOINT_COLOR_RENTAL_PRICE_DEFAULT` | 色の期間値段既定 | `30` |
+| `FANPOINT_COLOR_PRICE_DEFAULT` | 色の常設値段既定 | `100` |
+| `FANPOINT_SHOULDER_RENTAL_PRICE_DEFAULT` | 肩書きの期間値段既定 | `100` |
+| `FANPOINT_SHOULDER_PRICE_DEFAULT` | 肩書きの常設値段既定 | `300` |
 | `FANPOINT_RENTAL_SECONDS` | 期間色・肩書きの有効秒 | `604800` |
 | `FANPOINT_CARD_REGEN_PRICE` | カード再生成の消費Pt | `40` |
-| `FANPOINT_CARD_INTRO_MAX` | 自己紹介最大字 | `120` |
+| `FANPOINT_CARD_GAMES_MAX` | 好きなゲーム最大字 | `40` |
+| `FANPOINT_CARD_ACTIVITY_MAX` | 活動時間最大字 | `40` |
+| `FANPOINT_CARD_BLURB_MAX` | ひとこと最大字（旧 `FANPOINT_CARD_INTRO_MAX` 互換） | `40` |
 | `FANPOINT_CARD_SEAL_MAX` | カード上シール上限 | `5` |
 | `FANPOINT_CARD_SHOULDER_MAX` | カード上肩書きチップ上限 | `3` |
 | `FANPOINT_CARD_DEMO_SEED` | `1` で仮シール投入（**本番は 0**） | `0` |
@@ -218,13 +233,21 @@ Developer Portal で **Message Content / Server Members** Intent をオンにす
 | `FANPOINT_SEAL_SIZE_PX` | シール処理サイズ | `256` |
 | `FANPOINT_SEAL_PRICE_DEFAULT` | シール値段既定 | `30` |
 | `FANPOINT_SEAL_ADD_MAX_PER_COMMAND` | seal add 1回の最大枚数 | `20` |
+| `FANPOINT_INBOX_DIR` | 本番切替用の一括取込フォルダ（`pet_`／`art_<id>_`／`seal_gift_<カテゴリ>_`／`seal_shop_`） | `storage/fanpoint_inbox` |
+| `FANPOINT_LAUNCH_AT` | 本番切替の実行時刻（JST・分まで。空＝無効）。例 `2026-12-31T23:59`。起動時に期限過ぎ＆未実行なら1回実行 | 空 |
+
+inbox シールのカテゴリ／売可否はファイル名で決める（env なし）。`seal_gift_試用_ほし.png`＝gift・カテゴリ試用／`seal_shop_桜.png`＝ショップ売。
+
+色・肩書き・シール購入／カード装備の Select は **25件超で前へ／次へ**（カタログ順のままページ分割）。
 
 ### 5.6 ペットガチャ
 
 | 変数 | 意味 | 既定 |
 |---|---|---|
 | `FANPOINT_PET_DIR` | ペット画像ディレクトリ | `storage/fanpoint_pets` |
-| `FANPOINT_PET_COST` | 1回の消費pt | `5` |
+| `FANPOINT_PET_COST` | 1回の消費pt | `50` |
+| `FANPOINT_GACHA_FRAME_PATH` | ペット／作品ガチャ共通のポラロイド枠 PNG（旧 `FANPOINT_PET_GACHA_FRAME_PATH` も可） | `fanpoint/assets/gacha_frame.png` |
+| `FANPOINT_GACHA_ANNOUNCE_CHANNEL_ID` | ガチャ更新お知らせ（未設定＝CHAT先頭） | |
 | `FANPOINT_PET_GACHA_COOLDOWN_SECONDS` | 連打防止秒 | `3` |
 | `FANPOINT_PET_MAX_BYTES` | 取り込み最大バイト | `10485760` |
 | `FANPOINT_PET_THUMB_MAX_PX` / `THUMB_JPEG_QUALITY` | サムネ | `96` / `55` |
@@ -242,7 +265,9 @@ Developer Portal で **Message Content / Server Members** Intent をオンにす
 | 変数 | 意味 | 既定 |
 |---|---|---|
 | `FANPOINT_ART_DIR` | 絵画像ディレクトリ | `storage/fanpoint_art` |
-| `FANPOINT_ART_COST` | 1回の消費pt | `5` |
+| `FANPOINT_ART_COST` | 1回の消費pt | `50` |
+| `FANPOINT_ART_ACCEPT_POINTS` | 絵採用時の付与 Pt | `20` |
+| `FANPOINT_ART_ACCEPT_DAY_MAX` | 採用 Pt の日上限（**投稿日**基準） | `3` |
 | `FANPOINT_ART_GACHA_COOLDOWN_SECONDS` | 連打防止秒 | `3` |
 | `FANPOINT_ART_MAX_BYTES` | 取り込み最大バイト | `10485760` |
 | `FANPOINT_ART_THUMB_MAX_PX` / `THUMB_JPEG_QUALITY` | サムネ | `96` / `55` |

@@ -1,7 +1,8 @@
-"""みんなの書いた絵ガチャ（ペット同型＋作者）。"""
+"""みんなの作品ガチャ（ペット同型＋作者。公開匿名可）。"""
 
 from __future__ import annotations
 
+import hashlib
 import json
 import random
 import re
@@ -58,6 +59,7 @@ class ArtEntry:
     author_id: int
     queued_at: str | None = None
     save_until: str | None = None
+    anonymous: bool = False
 
     @property
     def path(self) -> Path:
@@ -66,6 +68,28 @@ class ArtEntry:
     def label(self) -> str:
         name = (self.display_name or "").strip()
         return name if name else f"#{self.id}"
+
+
+def is_anonymous(entry: ArtEntry | dict[str, Any]) -> bool:
+    if isinstance(entry, ArtEntry):
+        return bool(entry.anonymous)
+    return bool(entry.get("anonymous"))
+
+
+def frame_author_caption(
+    entry: ArtEntry,
+    *,
+    display_name: str | None,
+) -> str | None:
+    """ポラロイド左上用。匿名は「作者：匿名」。不明のみ None。"""
+    from fanpoint import messages as msg
+
+    if is_anonymous(entry):
+        return msg.MSG_ART_FRAME_AUTHOR.format(author=msg.MSG_ART_AUTHOR_ANON)
+    name = (display_name or "").strip()
+    if not name or name == msg.MSG_ART_AUTHOR_UNKNOWN:
+        return None
+    return msg.MSG_ART_FRAME_AUTHOR.format(author=name)
 
 
 @dataclass
@@ -188,6 +212,7 @@ def _entry_from_row(art_id: str, row: dict[str, Any]) -> ArtEntry | None:
         author_id=author_id,
         queued_at=str(queued) if queued else None,
         save_until=str(save_until) if save_until else None,
+        anonymous=bool(row.get("anonymous")),
     )
 
 
@@ -358,6 +383,7 @@ def add_waiting_bytes(
     author_id: int,
     content_type: str | None = None,
     title: str | None = None,
+    anonymous: bool = False,
 ) -> ArtEntry:
     """待機キューへ1枚追加。author_id 必須。title があれば表示名とファイル名に反映。"""
     if int(author_id) <= 0:
@@ -382,6 +408,15 @@ def add_waiting_bytes(
     root.mkdir(parents=True, exist_ok=True)
     data = load_index()
     entries: dict[str, Any] = data.setdefault("entries", {})
+    if cleaned_title:
+        from fanpoint.shop_catalog import allocate_unique_label
+
+        existing = [
+            str(r.get("display_name") or "")
+            for r in entries.values()
+            if isinstance(r, dict)
+        ]
+        cleaned_title = allocate_unique_label(existing, cleaned_title, max_len=64)
     waiting: list[str] = list(data.get("waiting_order") or [])
     art_id = _alloc_id(data)
     dest = root / build_storage_name(art_id, suffix, cleaned_title)
@@ -395,6 +430,7 @@ def add_waiting_bytes(
         "file": dest.name,
         "display_name": cleaned_title,
         "author_id": int(author_id),
+        "anonymous": bool(anonymous),
         "state": STATE_WAITING,
         "queued_at": queued,
         "promoted_at": None,
@@ -406,10 +442,11 @@ def add_waiting_bytes(
     _bump_next_id(data)
     save_index(data)
     logger.info(
-        "絵を待機へ追加 id=%s file=%s author=%s",
+        "作品を待機へ追加 id=%s file=%s author=%s anonymous=%s",
         art_id,
         dest.name,
         author_id,
+        bool(anonymous),
     )
     return get_entry(art_id, data)  # type: ignore[return-value]
 
@@ -423,6 +460,19 @@ def set_author(art_id: str, author_id: int) -> ArtEntry | None:
     if not isinstance(row, dict):
         return None
     row["author_id"] = int(author_id)
+    _clear_framed_for(pid)
+    save_index(data)
+    return _entry_from_row(pid, row)
+
+
+def set_anonymous(art_id: str, anonymous: bool) -> ArtEntry | None:
+    data = load_index()
+    pid = str(art_id).strip()
+    row = (data.get("entries") or {}).get(pid)
+    if not isinstance(row, dict):
+        return None
+    row["anonymous"] = bool(anonymous)
+    _clear_framed_for(pid)
     save_index(data)
     return _entry_from_row(pid, row)
 
@@ -434,6 +484,15 @@ def set_display_name(art_id: str, name: str | None) -> ArtEntry | None:
     if not isinstance(row, dict):
         return None
     cleaned = (name or "").strip() or None
+    if cleaned:
+        from fanpoint.shop_catalog import allocate_unique_label
+
+        existing = [
+            str(r.get("display_name") or "")
+            for eid, r in (data.get("entries") or {}).items()
+            if isinstance(r, dict) and str(eid) != pid
+        ]
+        cleaned = allocate_unique_label(existing, cleaned, max_len=64)
     old_file = str(row.get("file") or "").strip()
     row["display_name"] = cleaned
     if old_file:
@@ -449,6 +508,7 @@ def set_display_name(art_id: str, name: str | None) -> ArtEntry | None:
                     pass
         except OSError:
             logger.warning("絵タイトル変更時のリネームに失敗しました id=%s", pid, exc_info=True)
+    _clear_framed_for(pid)
     save_index(data)
     return _entry_from_row(pid, row)
 
@@ -465,6 +525,7 @@ def _remove_file_and_thumb(entry: ArtEntry) -> None:
             thumb.unlink()
     except OSError:
         pass
+    _clear_framed_for(entry.id)
 
 
 def _strip_ownership(store: FanpointStore, art_id: str) -> int:
@@ -858,7 +919,7 @@ def roll_gacha(store: FanpointStore, user_id: int) -> tuple[str, ArtEntry | None
     user = store.user(user_id)
     ensure_art_fields(user)
     user["arts_owned"].append({"id": pick.id, "obtained_at": now().isoformat()})
-    store.save()
+    store.save(flush=True)
     from fanpoint.ranking import notify_change
 
     notify_change()
@@ -969,24 +1030,102 @@ def ensure_thumbnail(entry: ArtEntry) -> Path | None:
         max_px=int(cfg.FANPOINT_ART_THUMB_MAX_PX),
         quality=int(cfg.FANPOINT_ART_THUMB_JPEG_QUALITY),
         entry_id=entry.id,
-        kind_label="絵",
+        kind_label="作品",
     )
 
 
-def album_attachment(entry: ArtEntry, *, full: bool = True) -> discord.File | None:
-    """所持一覧・ガチャ結果は原寸添付。"""
+def _framed_dir() -> Path:
+    d = cfg.FANPOINT_ART_DIR / ".framed"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def _clear_framed_for(art_id: str) -> None:
+    d = cfg.FANPOINT_ART_DIR / ".framed"
+    if not d.is_dir():
+        return
+    for p in d.glob(f"{art_id}_*.png"):
+        try:
+            p.unlink()
+        except OSError:
+            pass
+
+
+def _framed_cache_name(entry: ArtEntry, *, author: str | None) -> str:
+    try:
+        st = entry.path.stat()
+        mtime = int(st.st_mtime)
+        size = int(st.st_size)
+    except OSError:
+        mtime, size = 0, 0
+    digest = hashlib.md5(
+        f"{mtime}:{size}:{entry.label()}:{author or ''}".encode("utf-8"),
+        usedforsecurity=False,
+    ).hexdigest()[:12]
+    return f"{entry.id}_{digest}.png"
+
+
+def ensure_framed_card(
+    entry: ArtEntry,
+    *,
+    author: str | None = None,
+) -> Path | None:
+    """ポラロイド枠付き PNG。合成失敗時は原画像。ファイルなしは None。"""
     if not entry.path.is_file():
         return None
-    return discord.File(entry.path, filename=entry.path.name)
+    from fanpoint.gacha_frame import compose_art_gacha_card
+
+    out = _framed_dir() / _framed_cache_name(entry, author=author)
+    if out.is_file():
+        return out
+    data = compose_art_gacha_card(entry.path, entry.label(), author=author)
+    if not data:
+        return entry.path
+    _clear_framed_for(entry.id)
+    try:
+        out.write_bytes(data)
+    except OSError:
+        logger.warning("作品枠付きキャッシュ保存に失敗しました id=%s", entry.id, exc_info=True)
+        return entry.path
+    return out
+
+
+def album_attachment(
+    entry: ArtEntry,
+    *,
+    full: bool = True,
+    author: str | None = None,
+) -> discord.File | None:
+    """所持一覧・管理確認用。ポラロイド枠付き（合成失敗時は原寸）。"""
+    del full
+    path = ensure_framed_card(entry, author=author)
+    if path is None:
+        return None
+    filename = (
+        f"{entry.id}_polaroid.png"
+        if path.parent.name == ".framed"
+        else entry.path.name
+    )
+    return discord.File(path, filename=filename)
 
 
 def album_attachments(
     items: list[tuple[ArtEntry, dict[str, Any]]],
+    *,
+    authors: dict[str, str | None] | None = None,
 ) -> list[discord.File]:
-    """1ページ分の原寸（最大 page_size 枚）。"""
+    """1ページ分のポラロイド枠付き（最大 page_size 枚）。"""
     files: list[discord.File] = []
     limit = int(cfg.FANPOINT_ART_ALBUM_PAGE_SIZE)
+    labels = authors or {}
     for i, (entry, _row) in enumerate(items[:limit], start=1):
-        if entry.path.is_file():
-            files.append(discord.File(entry.path, filename=f"{i:02d}_{entry.path.name}"))
+        author = labels.get(entry.id)
+        path = ensure_framed_card(entry, author=author)
+        if path is None:
+            continue
+        if path.parent.name == ".framed":
+            filename = f"{i:02d}_{entry.id}_polaroid.png"
+        else:
+            filename = f"{i:02d}_{entry.path.name}"
+        files.append(discord.File(path, filename=filename))
     return files

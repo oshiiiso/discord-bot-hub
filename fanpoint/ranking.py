@@ -78,6 +78,27 @@ def roll_all_months(store: FanpointStore) -> None:
     store.save()
 
 
+def snapshot_current_month(store: FanpointStore) -> str:
+    """当月の月間 Pt をアーカイブへ反映（月末切替など、月跨ぎ前の確定用）。
+
+    戻り値は month_key（YYYY-MM）。
+    """
+    mk = month_key()
+    users = store.data.get("users") or {}
+    for uid_s, user in users.items():
+        if not isinstance(user, dict):
+            continue
+        if (user.get("monthly_month") or "") != mk:
+            continue
+        try:
+            uid = int(uid_s)
+        except ValueError:
+            continue
+        merge_archive(store, mk, uid, int(user.get("monthly") or 0))
+    store.save()
+    return mk
+
+
 def archive_rows(store: FanpointStore, month: str) -> list[tuple[int, int]]:
     raw = (store.data.get("monthly_archives") or {}).get(month) or {}
     if not isinstance(raw, dict):

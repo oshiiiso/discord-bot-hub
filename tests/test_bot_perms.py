@@ -183,9 +183,10 @@ def test_format_bot_perms_audit_surplus_and_prereact_hint() -> None:
     assert "先付け: info／flex／notify" in text
     assert "用途: 加点:info（先付けあり・リアクション必要）" in text
     assert "不足権限: リアクションを追加" in text
-    assert "チャンネル（余剰・この用途では不要）:" in text
-    assert "用途: 加点:chat（先付けなし・リアクション不要）" in text
-    assert "余剰権限: リアクションを追加" in text
+    assert "余剰（任意）: 1件" in text
+    assert "・加点:chat（先付けなし・リアクション不要） — リアクションを追加" in text
+    assert "場所:" not in text.split("余剰（任意）:")[1]
+    assert "id: 10" not in text
 
 
 def test_audit_channel_place() -> None:

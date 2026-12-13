@@ -43,7 +43,23 @@ MSG_STATUS_LINE = (
 
 # 一覧の新規表示（検知から NEW_BADGE_DAYS 日後 23:59 JST まで）
 MSG_NEW_ICON = "🆕"
-MSG_NEW_ADDED = "{date} 追加"
+MSG_LIST_BULLET = "🔸"
+MSG_NEW_SECTION = "✨ 新着"
+MSG_OTHER_SECTION = "その他"
+# Discord は文字色不可のため、赤丸＋太字で目立たせる
+MSG_NEW_ADDED = "**🔴 {date} 追加**"
+
+# 追加時の短い通知（ゲームロールメンション・数日で自動削除）
+MSG_ADDITION_NOTICE = (
+    "{mention}新しい交換コードがついたよ（{count}件）\n"
+    "{codes}\n"
+    "くわしくはこのチャンネルの一覧を見てね"
+)
+MSG_ADDITION_NOTICE_NO_ROLE = (
+    "新しい交換コードがついたよ（{count}件）\n"
+    "{codes}\n"
+    "くわしくはこのチャンネルの一覧を見てね"
+)
 
 # debug
 MSG_CMD_DEBUG = "検証用（HUB_ALLOW_DEBUG=1）"

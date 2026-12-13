@@ -122,10 +122,13 @@ def preview(store: FanpointStore, scope: PurgeScope) -> dict[str, Any]:
         }
     if scope_s == "polls":
         pool = store.data.get("poll_pool") or []
+        pool_n = len(pool) if isinstance(pool, list) else 0
+        if isinstance(store.data.get("poll_next"), dict):
+            pool_n += 1
         active = store.data.get("active_poll")
         return {
             "scope": scope_s,
-            "pool": len(pool) if isinstance(pool, list) else 0,
+            "pool": pool_n,
             "active": 1 if isinstance(active, dict) else 0,
         }
     return {"scope": scope_s, "error": "unknown_scope"}
@@ -223,7 +226,7 @@ def execute(store: FanpointStore, scope: PurgeScope) -> dict[str, Any]:
     if scope == "questions":
         n = len(store.data.get("questions") or {})
         store.data["questions"] = {}
-        store.save()
+        store.save(flush=True)
         summary["removed"] = n
         logger.info("purge questions removed=%s", n)
         return summary
@@ -232,7 +235,7 @@ def execute(store: FanpointStore, scope: PurgeScope) -> dict[str, Any]:
         bag = store.data.get("art_submissions") or {}
         n = len(bag) if isinstance(bag, dict) else 0
         store.data["art_submissions"] = {}
-        store.save()
+        store.save(flush=True)
         files = 0
         root = cfg.FANPOINT_ART_SUBMIT_DIR
         if root.is_dir():
@@ -254,10 +257,13 @@ def execute(store: FanpointStore, scope: PurgeScope) -> dict[str, Any]:
     if scope == "polls":
         pool = store.data.get("poll_pool") or []
         pool_n = len(pool) if isinstance(pool, list) else 0
+        if isinstance(store.data.get("poll_next"), dict):
+            pool_n += 1
         active = 1 if isinstance(store.data.get("active_poll"), dict) else 0
         store.data["poll_pool"] = []
+        store.data["poll_next"] = None
         store.data["active_poll"] = None
-        store.save()
+        store.save(flush=True)
         summary["pool_removed"] = pool_n
         summary["active_cleared"] = active
         logger.info("purge polls pool=%s active=%s", pool_n, active)

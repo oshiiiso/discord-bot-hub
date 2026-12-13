@@ -51,12 +51,13 @@ async def play_gacha_fx(
     result_content: str,
     image_path: Path,
     filename: str,
+    image_bytes: bytes | None = None,
 ) -> None:
     """減算済みのあとに呼ぶ。同一 ephemeral を中間最大2回 edit → 画像付き結果。"""
     await edit_original(interaction, content=rolling_1)
     await asyncio.sleep(_STEP_SEC)
     await edit_original(interaction, content=rolling_2)
-    data = await _read_file_bytes(image_path)
+    data = image_bytes if image_bytes is not None else await _read_file_bytes(image_path)
     await asyncio.sleep(0.15)
     await edit_original(
         interaction,

@@ -51,7 +51,7 @@ def test_circular_mask_is_square_png() -> None:
         center = im.getpixel((32, 32))
         assert center[3] > 0
         assert center[0] > 200
-        # 円周付近はシール風の白縁
-        rim = im.getpixel((32, 4))
+        # 円周付近はシール風の白縁（縁が細いので外周寄りを見る）
+        rim = im.getpixel((32, 2))
         assert rim[3] > 200
         assert rim[0] > 230 and rim[1] > 230 and rim[2] > 220

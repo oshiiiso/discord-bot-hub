@@ -181,7 +181,7 @@ sudo systemctl status hubbot --no-pager
 - [ ] 機能スイッチ: 使うものだけ `FANCODE`／`BUILDCARD`／`RECRUIT`／`FANPOINT`／`GAMEROLE` の `*_ENABLED=1`
 - [ ] `HUB_ADMIN_ROLE_IDS` / `HUB_SENIOR_ROLE_IDS`（上位は必須・空なら限定コマンド全拒否）
 - [ ] fanpoint: 加点 CH・交換所／アンケート／ランキング等の CH（`#2択アンケート（毎日開催）` で Bot の @everyone 可）
-- [ ] 質問箱: パネル／スタッフ／公開 CH、回答ロール（使うなら）
+- [ ] 質問箱: パネル／スタッフ／公開 CH、`FANPOINT_QUESTION_DM_USER_ID`（レター・コラボ）、回答ロール（使うなら）
 - [ ] 絵募集: `FANPOINT_ART_SUBMIT_STAFF_CHANNEL_ID`（運営のみ閲覧）
 - [ ] 募集: `VC_PANEL`／`VC_RECRUIT`／`VC_CREATE_CATEGORY`（必要なら `VC_RECRUIT_OTHER`）
 - [ ] gamerole: `GAMEROLE_CHANNEL_ID` / `GAMEROLE_ITEMS`
@@ -206,6 +206,34 @@ sudo systemctl status hubbot --no-pager
 
 ---
 
+## 10. 年末切替直前の一回限り pull（任意）
+
+機能を GitHub に載せる前でも、**スクリプトと cron の仕込みだけ先に**してよい。  
+本番コードの pull は `storage/.launch_pull_enable` を置くまで走らない。
+
+1. スクリプト: [`scripts/vps_pull_restart_once.sh`](../scripts/vps_pull_restart_once.sh)  
+   （未 push なら WinSCP／SCP で VPS の `scripts/` へコピーして `chmod +x`）
+2. WinSCP でリポジトリ直下に **`.env.honban`** を置く（git 管理外）。  
+   - `FANPOINT_LAUNCH_AT` は **コメントを外して未来時刻**（例 `2026-12-31T23:59`）  
+   - スクリプト実行時に現行 `.env` → `.env.pre_launch.bak`、`.env.honban` → `.env` に入れ替え
+3. crontab（サーバが JST・`FANPOINT_LAUNCH_AT` の数分前）:
+
+```cron
+57 23 31 12 * root /root/discord-bot-hub/scripts/vps_pull_restart_once.sh >>/root/discord-bot-hub/logs/launch_pull.log 2>&1
+```
+
+4. 切替準備が整い、**main 反映・inbox・`.env.honban` が揃ってから**有効化:
+
+```bash
+touch /root/discord-bot-hub/storage/.launch_pull_enable
+```
+
+5. 実行後は `.launch_pull_done` が付き、enable は消える（二度目はスキップ）。
+
+**`FANPOINT_LAUNCH_AT` は手実行コマンドではない。** `.env` に書いておけば、時刻到達後に Bot のスケジューラ／起動キャッチアップが **一回だけ**切替ジョブを走る（`/fanpoint debug run-launch-cutover` は緊急・検証用）。OS の `reboot` は不要（`hubbot` 再起動のみ）。
+
+---
+
 ## リネーム履歴（`vc_manager` → `recruit`）
 
 | 項目 | 対応 |
@@ -222,6 +250,7 @@ sudo systemctl status hubbot --no-pager
 
 | 日付 | 内容 |
 |---|---|
+| 2026-12-13 | §10 切替直前の一回限り pull スクリプト／cron（enable フラグ） |
 | 2026-12-01 | 本番例を `/root/discord-bot-hub`・サービス名 `hubbot` に更新（旧 `oshiiisobot`） |
 | 2026-11-28 | docs 整理（監査系削除・ガチャ通しを MANUAL に統合） |
 | 2026-11-28 | §18: `vc_manager/` 削除済みを明記。廃止スクリプト削除 |

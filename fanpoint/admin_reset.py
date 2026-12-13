@@ -94,6 +94,9 @@ def _clear_card(user: dict[str, Any]) -> None:
     user["profile_card"] = {
         "created": False,
         "intro": "",
+        "games": "",
+        "activity": "",
+        "blurb": "",
         "bg_id": card.BG_NONE,
         "frame_id": card.FRAME_NONE,
         "seal_ids": [],
@@ -277,7 +280,7 @@ def reset_one(
         summary["question_cd_cleared"] = True
 
     if save:
-        store.save()
+        store.save(flush=True)
     logger.info("ポイントリセット user=%s scope=%s", user_id, scope)
     return summary
 
@@ -297,7 +300,7 @@ def reset_all(
             continue
         reset_one(store, uid, scope=scope, save=False)
         ids.append(uid)
-    store.save()
+    store.save(flush=True)
     flags = _flags_for_scope(scope)
     return {
         "users": len(ids),

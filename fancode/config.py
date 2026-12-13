@@ -8,8 +8,9 @@ from config import FANCODE_ADMIN_ROLE_IDS, env_int
 CHECK_INTERVAL_HOURS = max(1, env_int("CHECK_INTERVAL_HOURS", 1))
 # 一覧の 🆕／追加日を出す日数（検知日のカレンダー＋この日数後の 23:59 JST まで）
 NEW_BADGE_DAYS = max(0, env_int("FANCODE_NEW_BADGE_DAYS", 3))
-# 旧・別メッセージ自動削除用（新規投稿はしない。残ファイル掃除のみ）
-ADDITION_NOTICE_LIFETIME_SECONDS = 3 * 24 * 60 * 60
+# 追加通知メッセージの自動削除（日）。既定3日＝ゲームロールメンション通知の寿命
+ADDITION_NOTICE_DAYS = max(1, env_int("FANCODE_ADDITION_NOTICE_DAYS", 3))
+ADDITION_NOTICE_LIFETIME_SECONDS = ADDITION_NOTICE_DAYS * 24 * 60 * 60
 
 DATA_DIR = HUB_DATA_DIR / "fancode"
 DATA_DIR.mkdir(parents=True, exist_ok=True)

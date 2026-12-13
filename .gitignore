@@ -1,8 +1,10 @@
 # Virtual Environment
 .venv/
 
-# Environment
+# Environment（本番コピー等はコミットしない。雛形だけ残す）
 .env
+.env.*
+!.env.example
 
 # Python
 __pycache__/
@@ -44,6 +46,7 @@ storage/fanpoint_pets/
 storage/fanpoint_art/
 storage/fanpoint_art_submits/
 storage/fanpoint_seals/
+storage/fanpoint_inbox/
 storage/gamerole.json
 storage/*.tmp
 

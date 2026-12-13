@@ -9,7 +9,7 @@ from fanpoint import config as cfg
 from fanpoint.points import balance, credit_balance, ensure_balance_field, spend_total
 from fanpoint.review_claim import ClaimResult, assert_claimer, clear_claim, try_claim
 from fanpoint.storage import FanpointStore
-from fanpoint.textfmt import labeled_quote, quote_titled
+from fanpoint.textfmt import labeled_plain
 from fanpoint.timeutil import format_iso_ymd_hm, now
 from logging_config import get_logger
 
@@ -18,12 +18,14 @@ logger = get_logger(__name__)
 STATUS_PENDING = "pending"
 STATUS_ANSWERED = "answered"
 STATUS_REJECTED = "rejected"
+STATUS_DELIVERED = "delivered"
 ANON_LABEL = "匿名"
 
 STATUS_LABELS: dict[str, str] = {
     STATUS_PENDING: "未回答",
     STATUS_ANSWERED: "回答済み",
     STATUS_REJECTED: "却下",
+    STATUS_DELIVERED: "配達済み",
 }
 
 # value → 表示ラベル（その他はモーダル入力）
@@ -39,7 +41,7 @@ REJECT_REASON_OTHER = "other"
 
 @dataclass
 class SubmitResult:
-    status: str  # ok / excluded / cooldown / insufficient / empty / disabled
+    status: str  # ok / excluded / cooldown / insufficient / empty / disabled / day_cap
     question_id: str | None = None
     display_name: str = ""
     anonymous: bool = True
@@ -117,24 +119,34 @@ def public_from_label(row: dict[str, Any]) -> str:
     return public_display(row)
 
 
-def letter_question_block(who: str, text: str) -> str:
-    """引用太字見出し＋引用本文。"""
+def letter_question_block(
+    who: str,
+    text: str,
+    *,
+    kind: str | None = None,
+) -> str:
+    """見出し＋本文（引用なし。Discord の引用灰色を避ける）。"""
     from fanpoint import messages as msg
 
-    title = msg.MSG_QUESTION_LETTER_TITLE.format(who=who)
-    return quote_titled(title, text)
+    title = msg.MSG_QUESTION_LETTER_TITLE.format(
+        emoji=kind_emoji(kind),
+        kind=kind_label(kind),
+        who=who,
+    )
+    return labeled_plain(title, text)
 
 
 def answer_block(text: str) -> str:
     from fanpoint import messages as msg
 
-    return labeled_quote(msg.MSG_QUESTION_ANSWER_LABEL, text)
+    # 引用（>）は Discord が本文を灰色にするので通常色のまま出す
+    return labeled_plain(msg.MSG_QUESTION_ANSWER_LABEL, text)
 
 
 def reason_block(text: str) -> str:
     from fanpoint import messages as msg
 
-    return labeled_quote(msg.MSG_QUESTION_REASON_LABEL, text)
+    return labeled_plain(msg.MSG_QUESTION_REASON_LABEL, text)
 
 
 def status_label(status: str | None) -> str:
@@ -160,7 +172,11 @@ def format_question_line(row: dict[str, Any], *, sender_name: str | None = None)
     uid = int(row.get("user_id") or 0)
     cost = int(row.get("cost_charged") or 0)
     sender = member_label(sender_name, uid)
-    return f"`{qid}` [{st}] {sender} / {cost}Pt — {text}"
+    kind = str(row.get("kind") or cfg.QUESTION_KIND_QUESTION)
+    return (
+        f"{kind_emoji(kind)} `{qid}` [{st}] {kind_label(kind)}｜"
+        f"{sender} / {cost}Pt — {text}"
+    )
 
 
 def format_question_detail(
@@ -179,8 +195,9 @@ def format_question_detail(
     answerer_line = (
         member_label(answerer_name, answer_uid) if answer_uid else "—"
     )
+    kind = str(row.get("kind") or cfg.QUESTION_KIND_QUESTION)
     return (
-        f"質問 `{qid}`\n"
+        f"{kind_emoji(kind)} {kind_label(kind)} `{qid}`\n"
         f"状態: {status_label(str(row.get('status') or ''))}\n"
         f"送信者: {member_label(sender_name, uid)}\n"
         f"公開名: {public_display(row)}\n"
@@ -190,7 +207,7 @@ def format_question_detail(
         f"回答日時: {format_iso_ymd_hm(str(row.get('answered_at') or ''))}\n"
         f"{reason_part}"
         f"\n"
-        f"{letter_question_block(who, str(row.get('text') or '—'))}\n"
+        f"{letter_question_block(who, str(row.get('text') or '—'), kind=kind)}\n"
         f"\n"
         f"{answer_block(str(row.get('answer_text') or '—'))}"
     )
@@ -247,6 +264,48 @@ def can_answer_member(member: Any) -> bool:
     return False
 
 
+def can_answer_user(user: Any) -> bool:
+    """DM届け先ユーザー、またはギルド上の回答権限。"""
+    if user is None:
+        return False
+    dm_uid = cfg.FANPOINT_QUESTION_DM_USER_ID
+    if dm_uid and int(getattr(user, "id", 0) or 0) == int(dm_uid):
+        return True
+    return can_answer_member(user)
+
+
+def uses_oshi_dm(kind: str | None) -> bool:
+    """ファンレター／企画・コラボはおしーそ本人へ DM。"""
+    key = str(kind or "")
+    return key in (cfg.QUESTION_KIND_LETTER, cfg.QUESTION_KIND_COLLAB)
+
+
+def kind_label(kind: str | None) -> str:
+    from fanpoint import messages as msg
+
+    key = str(kind or cfg.QUESTION_KIND_QUESTION)
+    return {
+        cfg.QUESTION_KIND_QUESTION: msg.MSG_QUESTION_KIND_QUESTION,
+        cfg.QUESTION_KIND_STREAM: msg.MSG_QUESTION_KIND_STREAM,
+        cfg.QUESTION_KIND_LETTER: msg.MSG_QUESTION_KIND_LETTER,
+        cfg.QUESTION_KIND_COLLAB: msg.MSG_QUESTION_KIND_COLLAB,
+        cfg.QUESTION_KIND_INQUIRY: msg.MSG_QUESTION_KIND_INQUIRY,
+    }.get(key, msg.MSG_QUESTION_KIND_QUESTION)
+
+
+def kind_emoji(kind: str | None) -> str:
+    from fanpoint import messages as msg
+
+    key = str(kind or cfg.QUESTION_KIND_QUESTION)
+    return {
+        cfg.QUESTION_KIND_QUESTION: msg.MSG_QUESTION_KIND_EMOJI_QUESTION,
+        cfg.QUESTION_KIND_STREAM: msg.MSG_QUESTION_KIND_EMOJI_STREAM,
+        cfg.QUESTION_KIND_LETTER: msg.MSG_QUESTION_KIND_EMOJI_LETTER,
+        cfg.QUESTION_KIND_COLLAB: msg.MSG_QUESTION_KIND_EMOJI_COLLAB,
+        cfg.QUESTION_KIND_INQUIRY: msg.MSG_QUESTION_KIND_EMOJI_INQUIRY,
+    }.get(key, msg.MSG_QUESTION_KIND_EMOJI_QUESTION)
+
+
 def prepare_submit(
     store: FanpointStore,
     user_id: int,
@@ -255,6 +314,7 @@ def prepare_submit(
     text_raw: str | None,
     excluded: bool,
     display_name: str | None = None,
+    kind: str = cfg.QUESTION_KIND_QUESTION,
 ) -> SubmitResult:
     """検証のみ。課金・保存は commit_submit。"""
     if not cfg.FANPOINT_ENABLED:
@@ -266,6 +326,14 @@ def prepare_submit(
         return SubmitResult(status="empty")
     if len(text) > cfg.FANPOINT_QUESTION_TEXT_MAX:
         text = text[: cfg.FANPOINT_QUESTION_TEXT_MAX]
+    kind_key = str(kind or cfg.QUESTION_KIND_QUESTION)
+    # レター／コラボ／お問い合わせは記名固定
+    if kind_key in (
+        cfg.QUESTION_KIND_LETTER,
+        cfg.QUESTION_KIND_COLLAB,
+        cfg.QUESTION_KIND_INQUIRY,
+    ):
+        anonymous = False
     if anonymous:
         shown = ANON_LABEL
     else:
@@ -276,8 +344,27 @@ def prepare_submit(
     left = cooldown_remaining_seconds(user)
     if left > 0:
         return SubmitResult(status="cooldown", cooldown_left=left)
-    used_free = bool(user.get("question_used_free"))
-    cost = 0 if not used_free else max(0, int(cfg.FANPOINT_QUESTION_COST))
+
+    from fanpoint.points import ensure_daily
+
+    daily = ensure_daily(user)
+    if kind_key == cfg.QUESTION_KIND_LETTER:
+        if int(daily.get("letter_sends") or 0) >= int(cfg.FANPOINT_LETTER_DAY_MAX):
+            return SubmitResult(status="day_cap")
+        cost = 0
+    elif kind_key == cfg.QUESTION_KIND_COLLAB:
+        if int(daily.get("collab_sends") or 0) >= int(cfg.FANPOINT_COLLAB_DAY_MAX):
+            return SubmitResult(status="day_cap")
+        cost = 0
+    elif kind_key == cfg.QUESTION_KIND_INQUIRY:
+        if int(daily.get("inquiry_sends") or 0) >= int(cfg.FANPOINT_INQUIRY_DAY_MAX):
+            return SubmitResult(status="day_cap")
+        cost = 0
+    elif kind_key == cfg.QUESTION_KIND_STREAM:
+        cost = max(0, int(cfg.FANPOINT_STREAM_REQUEST_COST))
+    else:
+        cost = max(0, int(cfg.FANPOINT_QUESTION_COST))
+
     _, wallet = balance(store, user_id)
     if cost > 0 and wallet < cost:
         return SubmitResult(status="insufficient", cost=cost, wallet=wallet)
@@ -299,6 +386,7 @@ def commit_submit(
     display_name: str,
     text: str,
     cost: int,
+    kind: str = cfg.QUESTION_KIND_QUESTION,
 ) -> SubmitResult:
     """残Pt減算＋レコード作成（スタッフ投稿前）。失敗時は呼び出し側で refund_submit。"""
     if cost > 0 and not spend_total(store, user_id, cost, save=False):
@@ -306,8 +394,10 @@ def commit_submit(
         return SubmitResult(status="insufficient", cost=cost, wallet=wallet)
     qid = _alloc_id(store)
     anon = bool(anonymous)
+    kind_key = str(kind or cfg.QUESTION_KIND_QUESTION)
     row = {
         "id": qid,
+        "kind": kind_key,
         "user_id": int(user_id),
         "anonymous": anon,
         "display_name": ANON_LABEL if anon else display_name,
@@ -325,8 +415,15 @@ def commit_submit(
         "review_claimed_at": None,
     }
     _questions(store)[qid] = row
-    store.save()
-    logger.info("質問箱送信 id=%s user=%s cost=%s anon=%s", qid, user_id, cost, anon)
+    store.save(flush=True)
+    logger.info(
+        "おしーそへ送る送信 id=%s kind=%s user=%s cost=%s anon=%s",
+        qid,
+        kind_key,
+        user_id,
+        cost,
+        anon,
+    )
     return SubmitResult(
         status="ok",
         question_id=qid,
@@ -337,14 +434,33 @@ def commit_submit(
     )
 
 
-def attach_staff_message(store: FanpointStore, question_id: str, message_id: int) -> None:
+def attach_staff_message(
+    store: FanpointStore,
+    question_id: str,
+    message_id: int,
+    *,
+    final_status: str | None = None,
+) -> None:
+    """配達成功後: message id 保存＋日上限／CD。letter は final_status=delivered。"""
     row = get_question(store, question_id)
     if row is None:
         return
     row["staff_message_id"] = int(message_id)
+    if final_status:
+        row["status"] = str(final_status)
     user = store.user(int(row["user_id"]))
     ensure_balance_field(user)
-    user["question_used_free"] = True
+    kind = str(row.get("kind") or cfg.QUESTION_KIND_QUESTION)
+    # 日上限カウントは配達成功後（失敗ロールバックで枠を食わない）
+    from fanpoint.points import ensure_daily
+
+    daily = ensure_daily(user)
+    if kind == cfg.QUESTION_KIND_LETTER:
+        daily["letter_sends"] = int(daily.get("letter_sends") or 0) + 1
+    elif kind == cfg.QUESTION_KIND_COLLAB:
+        daily["collab_sends"] = int(daily.get("collab_sends") or 0) + 1
+    elif kind == cfg.QUESTION_KIND_INQUIRY:
+        daily["inquiry_sends"] = int(daily.get("inquiry_sends") or 0) + 1
     user["question_last_at"] = now().isoformat()
     store.save()
 
@@ -359,7 +475,7 @@ def refund_submit(store: FanpointStore, question_id: str) -> None:
     _questions(store).pop(str(question_id), None)
     if cost > 0 and uid:
         credit_balance(store, uid, cost, save=False)
-    store.save()
+    store.save(flush=True)
     logger.warning("質問箱送信ロールバック id=%s cost=%s", question_id, cost)
 
 
@@ -421,7 +537,7 @@ def mark_rejected(
     clear_claim(row)
     if cost > 0 and uid:
         credit_balance(store, uid, cost, save=False)
-    store.save()
+    store.save(flush=True)
     logger.info("質問箱却下 id=%s by=%s refund=%s", question_id, by, cost)
     return row
 

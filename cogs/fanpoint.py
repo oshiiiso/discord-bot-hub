@@ -63,9 +63,9 @@ _PURGE_SCOPE_CHOICES = [
     app_commands.Choice(name="shop 色・肩書きカタログ", value="shop"),
     app_commands.Choice(name="seals シール全部", value="seals"),
     app_commands.Choice(name="pets ペット画像・所持", value="pets"),
-    app_commands.Choice(name="arts 絵画像・所持", value="arts"),
+    app_commands.Choice(name="arts 作品画像・所持", value="arts"),
     app_commands.Choice(name="questions 質問箱ストア", value="questions"),
-    app_commands.Choice(name="art_submits 絵募集キュー", value="art_submits"),
+    app_commands.Choice(name="art_submits 作品募集キュー", value="art_submits"),
     app_commands.Choice(name="polls アンケートプール", value="polls"),
     app_commands.Choice(
         name="all 全スコープ（カタログ・画像・ユーザー含む）",
@@ -78,10 +78,10 @@ _RESET_SCOPE_CHOICES = [
     app_commands.Choice(name="total_pts 累計Ptだけ", value="total_pts"),
     app_commands.Choice(name="pts 両方Pt", value="pts"),
     app_commands.Choice(name="pets ペットだけ", value="pets"),
-    app_commands.Choice(name="arts 絵だけ", value="arts"),
+    app_commands.Choice(name="arts 作品だけ", value="arts"),
     app_commands.Choice(name="seals シールだけ", value="seals"),
     app_commands.Choice(name="card カードだけ", value="card"),
-    app_commands.Choice(name="collections ペット・絵・シール・カード", value="collections"),
+    app_commands.Choice(name="collections ペット・作品・シール・カード", value="collections"),
     app_commands.Choice(name="colors 色だけ", value="colors"),
     app_commands.Choice(name="shoulders 肩書きだけ", value="shoulders"),
     app_commands.Choice(name="shop_roles 色・肩書き", value="shop_roles"),
@@ -176,7 +176,7 @@ def _kind_for_channel(channel: discord.abc.Messageable | None) -> str | None:
 
 
 def _gacha_id_autocomplete(mod: object, current: str) -> list[app_commands.Choice[str]]:
-    """ペット／絵の ID 候補。入力で ID・タイトルを絞り最大25件。"""
+    """ペット／作品の ID 候補。入力で ID・タイトルを絞り最大25件。"""
     q = (current or "").strip().lower()
     load_index = getattr(mod, "load_index")
     get_entry = getattr(mod, "get_entry")
@@ -298,12 +298,42 @@ async def _question_id_autocomplete_fn(
     return out
 
 
+async def _art_submit_id_autocomplete_fn(
+    interaction: discord.Interaction,
+    current: str,
+) -> list[app_commands.Choice[str]]:
+    q = (current or "").strip().lower()
+    store = get_store()
+    out: list[app_commands.Choice[str]] = []
+    for row in art_submits.list_submissions(store, limit=100):
+        sid = str(row.get("id") or "")
+        if not sid:
+            continue
+        st = art_submits.status_label(str(row.get("status") or ""))
+        title = str(row.get("title") or "").strip()
+        anon = "匿名" if row.get("anonymous") else "記名"
+        hay = f"{sid} {st} {title} {anon} {row.get('status') or ''}".lower()
+        if q and q not in hay:
+            continue
+        label = title or ("zip" if row.get("from_zip") else sid)
+        out.append(
+            app_commands.Choice(
+                name=f"{sid} [{st}/{anon}] {label}"[:100],
+                value=sid[:100],
+            )
+        )
+        if len(out) >= 25:
+            break
+    return out
+
+
 class FanpointCog(commands.Cog):
     def __init__(self, bot: commands.Bot) -> None:
         self.bot = bot
         self.store = get_store()
         polls.ensure_seed(self.store)
         self._rank_refresh_task: asyncio.Task | None = None
+        self._last_ledger_prune_at: float | None = None
 
     async def cog_load(self) -> None:
         self.bot.add_view(ShopPanelView())
@@ -367,6 +397,10 @@ class FanpointCog(commands.Cog):
         self.rental_expire_loop.cancel()
         if self._rank_refresh_task and not self._rank_refresh_task.done():
             self._rank_refresh_task.cancel()
+        try:
+            self.store.flush()
+        except Exception:
+            logger.exception("fanpoint 終了時の flush に失敗しました code=FP-STORE-02")
 
     async def _maybe_color_migrate(self) -> None:
         await self.bot.wait_until_ready()
@@ -527,6 +561,14 @@ class FanpointCog(commands.Cog):
             logger.warning("月初履歴投稿: %s", err)
         await self.refresh_rank_panels()
 
+    async def _ops_stock_check_safe(self) -> None:
+        try:
+            from fanpoint.stock_alerts import check_and_notify_stock
+
+            await check_and_notify_stock(self.bot)
+        except Exception:
+            logger.debug("在庫アラート処理をスキップ", exc_info=True)
+
     async def _refresh_shop_panel_safe(self) -> None:
         try:
             from fanpoint.shop_panel_refresh import refresh_shop_panel
@@ -545,6 +587,15 @@ class FanpointCog(commands.Cog):
                 result.remaining_quota,
             )
             await self._refresh_shop_panel_safe()
+        if result.promoted_ids:
+            from fanpoint.gacha_announce import announce_pool_update
+
+            await announce_pool_update(
+                self.bot,
+                pool="pet",
+                source="monthly",
+                promoted_count=len(result.promoted_ids),
+            )
         if result.retired_ids:
             fails = await self._notify_pet_save_until(result.retired_ids, result.save_until_iso)
             if fails:
@@ -561,6 +612,15 @@ class FanpointCog(commands.Cog):
                 result.remaining_quota,
             )
             await self._refresh_shop_panel_safe()
+        if result.promoted_ids:
+            from fanpoint.gacha_announce import announce_pool_update
+
+            await announce_pool_update(
+                self.bot,
+                pool="art",
+                source="monthly",
+                promoted_count=len(result.promoted_ids),
+            )
         if result.retired_ids:
             fails = await self._notify_art_save_until(result.retired_ids, result.save_until_iso)
             if fails:
@@ -626,7 +686,11 @@ class FanpointCog(commands.Cog):
             if entry is None:
                 continue
             owners = arts.owners_of(self.store, aid)
-            author = await self._author_display_name(entry.author_id)
+            author = (
+                msg.MSG_ART_AUTHOR_ANON
+                if arts.is_anonymous(entry)
+                else await self._author_display_name(entry.author_id)
+            )
             for uid in owners:
                 try:
                     user = self.bot.get_user(uid) or await self.bot.fetch_user(uid)
@@ -690,6 +754,7 @@ class FanpointCog(commands.Cog):
         if not cfg.FANPOINT_ENABLED:
             return
         n = now()
+        await self._launch_cutover_if_due()
         # 月初ロール／履歴／ペット待機→ガチャ
         if n.hour == 0 and n.minute == 0:
             await self._month_rollover_if_needed()
@@ -724,8 +789,39 @@ class FanpointCog(commands.Cog):
     async def before_poll_scheduler(self) -> None:
         await self.bot.wait_until_ready()
         if cfg.FANPOINT_ENABLED:
+            await self._launch_cutover_if_due()
             await self._month_rollover_if_needed()
             await self._poll_catchup()
+
+    async def _launch_cutover_if_due(self) -> None:
+        """FANPOINT_LAUNCH_AT 到達後・未実行なら一回限りの本番切替。"""
+        from fanpoint import launch_cutover
+
+        if not launch_cutover.is_launch_due(self.store):
+            return
+
+        async def _post_history() -> None:
+            mk = ranking.snapshot_current_month(self.store)
+            err = await self._post_history(mk)
+            if err:
+                logger.warning("切替時の月次履歴: %s", err)
+
+        async def _refresh() -> None:
+            await self.refresh_rank_panels()
+            try:
+                from fanpoint.shop_panel_refresh import refresh_shop_panel
+
+                await refresh_shop_panel(self.bot)
+            except Exception:
+                logger.debug("切替後ショップ refresh をスキップ", exc_info=True)
+            await self._ops_stock_check_safe()
+
+        await launch_cutover.run_launch_cutover(
+            self.store,
+            guild=self._guild(),
+            post_history=_post_history,
+            refresh_panels=_refresh,
+        )
 
     @tasks.loop(seconds=cfg.FANPOINT_RENTAL_EXPIRE_INTERVAL_SECONDS)
     async def rental_expire_loop(self) -> None:
@@ -767,10 +863,38 @@ class FanpointCog(commands.Cog):
         try:
             cleared = await self._clear_old_art_submit_previews()
             if cleared:
-                logger.info("絵募集審査CHプレビュー掃除: %s 件", cleared)
+                logger.info("作品募集審査CHプレビュー掃除: %s 件", cleared)
         except Exception:
             logger.exception(
-                "絵募集審査CHプレビュー掃除に失敗しました code=FP-ART-SUBMIT-PREVIEW-01"
+                "作品募集審査CHプレビュー掃除に失敗しました code=FP-ART-SUBMIT-PREVIEW-01"
+            )
+        try:
+            self._maybe_prune_point_ledgers()
+        except Exception:
+            logger.exception("加点帳簿の掃除に失敗しました code=FP-LEDGER-PRUNE-01")
+
+    def _maybe_prune_point_ledgers(self) -> None:
+        import time
+
+        from fanpoint.points import prune_point_ledgers
+
+        interval_h = max(1, int(cfg.FANPOINT_LEDGER_PRUNE_INTERVAL_HOURS))
+        now_m = time.monotonic()
+        if self._last_ledger_prune_at is not None:
+            if now_m - self._last_ledger_prune_at < interval_h * 3600:
+                return
+        stats = prune_point_ledgers(self.store)
+        self._last_ledger_prune_at = now_m
+        removed = int(stats.get("ledger") or 0) + int(stats.get("credits") or 0) + int(
+            stats.get("flex") or 0
+        )
+        if removed:
+            logger.info(
+                "加点帳簿を掃除した ledger=%s credits=%s flex=%s keep_days=%s",
+                stats.get("ledger"),
+                stats.get("credits"),
+                stats.get("flex"),
+                cfg.FANPOINT_LEDGER_KEEP_DAYS,
             )
 
     @pet_maintenance_loop.before_loop
@@ -791,7 +915,7 @@ class FanpointCog(commands.Cog):
                 channel = await self.bot.fetch_channel(ch_id)
             except Exception:
                 logger.warning(
-                    "絵募集プレビュー掃除: 審査CH取得失敗 id=%s", ch_id, exc_info=True
+                    "作品募集プレビュー掃除: 審査CH取得失敗 id=%s", ch_id, exc_info=True
                 )
                 return 0
         cleared = 0
@@ -808,11 +932,11 @@ class FanpointCog(commands.Cog):
                 pass
             except discord.HTTPException:
                 logger.info(
-                    "絵募集プレビュー掃除スキップ id=%s msg=%s", sid, mid, exc_info=True
+                    "作品募集プレビュー掃除スキップ id=%s msg=%s", sid, mid, exc_info=True
                 )
                 continue
             except Exception:
-                logger.exception("絵募集プレビュー掃除失敗 id=%s msg=%s", sid, mid)
+                logger.exception("作品募集プレビュー掃除失敗 id=%s msg=%s", sid, mid)
                 continue
             art_submits.mark_staff_preview_cleared(self.store, sid)
             cleared += 1
@@ -916,7 +1040,8 @@ class FanpointCog(commands.Cog):
             return False
 
         await self._close_active_poll()
-        item = polls.pop_random(self.store)
+        from_forced = polls.get_forced_next(self.store) is not None
+        item = polls.pop_for_post(self.store)
         if item is None:
             logger.warning(msg.ADM_POLL_EMPTY)
             return False
@@ -943,10 +1068,22 @@ class FanpointCog(commands.Cog):
             active["message_id"] = sent.id
             polls.set_active(self.store, active)
             self.bot.add_view(view)
+            await self._ops_stock_check_safe()
             return True
         except discord.HTTPException:
             logger.exception("アンケート投稿に失敗しました code=FP-POLL-POST-01")
-            polls.add_poll(self.store, item["question"], item["option_a"], item["option_b"])
+            # 予約経由なら予約へ戻す（ランダム取出分はプール末尾）
+            if from_forced:
+                self.store.data["poll_next"] = {
+                    "question": item["question"],
+                    "option_a": item["option_a"],
+                    "option_b": item["option_b"],
+                }
+                self.store.save()
+            else:
+                polls.add_poll(
+                    self.store, item["question"], item["option_a"], item["option_b"]
+                )
             if interaction is not None:
                 await send_ephemeral(
                     interaction,
@@ -1046,7 +1183,7 @@ class FanpointCog(commands.Cog):
             elif message.channel.owner_id == uid:
                 return
             else:
-                points.try_gquestion_reply(store, uid, mid)
+                points.try_gquestion_reply(store, uid, mid, message.channel.id)
 
     async def _pre_react(self, message: discord.Message) -> None:
         channel = message.channel
@@ -1342,14 +1479,16 @@ class FanpointCog(commands.Cog):
         view = ShopPanelView()
         panels = self.store.data.setdefault("panels", {})
         old_id = panels.get("shop_message_id")
-        if old_id:
-            try:
-                old = await channel.fetch_message(int(old_id))
-                await old.delete()
-            except discord.HTTPException:
-                pass
         try:
-            sent = await channel.send(view=view)
+            from fanpoint.panel_message import edit_or_repost_layout
+            from fanpoint.shop_panel_refresh import expected_shop_disabled
+
+            sent = await edit_or_repost_layout(
+                channel,
+                old_message_id=int(old_id) if old_id else None,
+                view=view,
+                expect_disabled=expected_shop_disabled(),
+            )
             panels["shop_message_id"] = sent.id
             self.store.save()
             self.bot.add_view(view)
@@ -1511,14 +1650,14 @@ class FanpointCog(commands.Cog):
         view = QuestionPanelView()
         panels = self.store.data.setdefault("panels", {})
         old_id = panels.get("question_message_id")
-        if old_id:
-            try:
-                old = await channel.fetch_message(int(old_id))
-                await old.delete()
-            except discord.HTTPException:
-                pass
         try:
-            sent = await channel.send(view=view)
+            from fanpoint.panel_message import edit_or_repost_layout
+
+            sent = await edit_or_repost_layout(
+                channel,
+                old_message_id=int(old_id) if old_id else None,
+                view=view,
+            )
             panels["question_message_id"] = sent.id
             self.store.save()
             self.bot.add_view(view)
@@ -1638,6 +1777,11 @@ class FanpointCog(commands.Cog):
         ):
             return
         catalog = shop_catalog.get_catalog()
+        label_s = shop_catalog.allocate_unique_label(
+            [str(i.get("label") or "") for i in catalog.items_by_kind(shop_catalog.KIND_COLOR)],
+            label_s,
+            max_len=80,
+        )
         explicit = (item_id or "").strip()
         if explicit and catalog.get(explicit):
             await send_ephemeral(interaction, msg.ADM_SHOP_ITEM_DUP.format(id=explicit), persist=True)
@@ -1738,6 +1882,14 @@ class FanpointCog(commands.Cog):
         ):
             return
         catalog = shop_catalog.get_catalog()
+        label_s = shop_catalog.allocate_unique_label(
+            [
+                str(i.get("label") or "")
+                for i in catalog.items_by_kind(shop_catalog.KIND_SHOULDER)
+            ],
+            label_s,
+            max_len=80,
+        )
         explicit = (item_id or "").strip()
         # ロール作成前に明示IDの重複だけ先に弾く（孤児ロール防止）
         if explicit and catalog.get(explicit):
@@ -1834,7 +1986,14 @@ class FanpointCog(commands.Cog):
             return
         updated = dict(item)
         if label is not None and label.strip():
-            updated["label"] = label.strip()[:80]
+            existing = [
+                str(i.get("label") or "")
+                for i in catalog.items_by_kind(shop_catalog.KIND_COLOR)
+                if str(i.get("id") or "") != cid
+            ]
+            updated["label"] = shop_catalog.allocate_unique_label(
+                existing, label.strip()[:80], max_len=80
+            )
         if price is not None or rental_price is not None:
             use_price, use_rental = shop_catalog.resolve_perm_rental_prices(
                 price=int(price) if price is not None else None,
@@ -1891,7 +2050,14 @@ class FanpointCog(commands.Cog):
             return
         updated = dict(item)
         if label is not None and label.strip():
-            updated["label"] = label.strip()[:80]
+            existing = [
+                str(i.get("label") or "")
+                for i in catalog.items_by_kind(shop_catalog.KIND_SHOULDER)
+                if str(i.get("id") or "") != cid
+            ]
+            updated["label"] = shop_catalog.allocate_unique_label(
+                existing, label.strip()[:80], max_len=80
+            )
         if price is not None or rental_price is not None:
             use_price, use_rental = shop_catalog.resolve_perm_rental_prices(
                 price=int(price) if price is not None else None,
@@ -1907,6 +2073,33 @@ class FanpointCog(commands.Cog):
             updated["role_id"] = role.id
         catalog.upsert(updated)
         await send_ephemeral(interaction, msg.ADM_SHOP_ITEM_EDITED.format(id=cid))
+
+    @shop.command(
+        name="reprice-defaults",
+        description="色・肩書き・シールの値段を現行env既定へ一括上書き",
+    )
+    @app_commands.describe(confirm="true で実行")
+    async def shop_reprice_defaults(
+        self, interaction: discord.Interaction, confirm: bool = False
+    ) -> None:
+        if not await self._senior_gate(interaction):
+            return
+        if not confirm:
+            await send_ephemeral(
+                interaction, msg.ADM_SHOP_REPRICE_NEED_CONFIRM, persist=True
+            )
+            return
+        counts = shop_catalog.reprice_to_env_defaults()
+        await self._refresh_shop_panel_safe()
+        await send_ephemeral(
+            interaction,
+            msg.ADM_SHOP_REPRICE_OK.format(
+                color=counts.get(shop_catalog.KIND_COLOR, 0),
+                shoulder=counts.get(shop_catalog.KIND_SHOULDER, 0),
+                seal=counts.get(shop_catalog.KIND_SEAL, 0),
+            ),
+            persist=True,
+        )
 
     @shop.command(name="remove", description="ショップ商品を削除")
     @app_commands.describe(item_id="商品ID（候補から選択・入力で絞り込み）")
@@ -1962,6 +2155,7 @@ class FanpointCog(commands.Cog):
             return
         count = polls.add_poll(self.store, question, option_a, option_b)
         await send_ephemeral(interaction, msg.ADM_POLL_ADDED.format(count=count))
+        await self._ops_stock_check_safe()
 
     @poll.command(name="import", description="txt／json 添付でアンケートプールへ一括追加する")
     @app_commands.describe(
@@ -2027,19 +2221,59 @@ class FanpointCog(commands.Cog):
             msg.ADM_POLL_IMPORT_OK.format(added=len(items), count=count),
             persist=True,
         )
+        await self._ops_stock_check_safe()
 
-    @poll.command(name="list", description="アンケートプール残を表示する")
-    async def poll_list(self, interaction: discord.Interaction) -> None:
+    @poll.command(name="list", description="アンケートプールを No 付きで表示する")
+    @app_commands.describe(page="ページ（1始まり。No は poll next 用）")
+    async def poll_list(
+        self,
+        interaction: discord.Interaction,
+        page: app_commands.Range[int, 1, 9999] = 1,
+    ) -> None:
         if not await self._admin_gate(interaction):
             return
         from fanpoint.textfmt import fence
 
-        pool = self.store.data.get("poll_pool") or []
-        preview_lines = [f"- {p.get('question')}" for p in pool[:10]]
-        preview = "\n".join(preview_lines) if preview_lines else "（空）"
+        preview, count, page_n, pages = polls.format_pool_page(self.store, page=int(page))
+        forced = polls.get_forced_next(self.store)
+        next_line = forced["question"] if forced else "（なし）"
         await send_ephemeral(
             interaction,
-            msg.ADM_POLL_LIST.format(count=len(pool), preview_block=fence(preview)),
+            msg.ADM_POLL_LIST.format(
+                count=count,
+                page=page_n,
+                pages=pages,
+                next_line=next_line,
+                preview_block=fence(preview),
+            ),
+            persist=True,
+        )
+
+    @poll.command(name="next", description="指定 No を次の出題に予約する")
+    @app_commands.describe(no="list の No（1始まり）")
+    async def poll_next(
+        self,
+        interaction: discord.Interaction,
+        no: app_commands.Range[int, 1, 100000],
+    ) -> None:
+        if not await self._admin_gate(interaction):
+            return
+        pool_n = len(self.store.data.get("poll_pool") or [])
+        item = polls.set_forced_next(self.store, int(no))
+        if item is None:
+            await send_ephemeral(
+                interaction,
+                msg.ADM_POLL_NEXT_FAIL.format(
+                    no=int(no),
+                    count=pool_n,
+                    code="FP-POLL-NEXT-01",
+                ),
+                persist=True,
+            )
+            return
+        await send_ephemeral(
+            interaction,
+            msg.ADM_POLL_NEXT_OK.format(no=int(no), question=item["question"]),
             persist=True,
         )
 
@@ -2366,7 +2600,7 @@ class FanpointCog(commands.Cog):
 
 
     pet = app_commands.Group(name="pet", description="ペット管理", parent=fanpoint)
-    art = app_commands.Group(name="art", description="絵ガチャ管理", parent=fanpoint)
+    art = app_commands.Group(name="art", description="作品ガチャ管理", parent=fanpoint)
     seal = app_commands.Group(name="seal", description="シール管理", parent=fanpoint)
 
     @pet.command(name="scan", description="ペット画像ディレクトリを再スキャンする")
@@ -2394,7 +2628,7 @@ class FanpointCog(commands.Cog):
         file="画像1枚、または画像入りzip",
         label="表示名（1枚のとき。zip時はファイル名を使う）",
         price="値段（省略時は既定。zip時は全件に適用。gift_only 時は参考値）",
-        theme="テーマ（古参／ゲーム／動物など）",
+        category="カテゴリ（古参／ゲーム／動物など）",
         gift_only="Trueならショップ非売・/fanpoint seal gift でのみ付与",
     )
     async def seal_add_cmd(
@@ -2403,7 +2637,7 @@ class FanpointCog(commands.Cog):
         file: discord.Attachment,
         label: str | None = None,
         price: app_commands.Range[int, 0, 100000] | None = None,
-        theme: str | None = None,
+        category: str | None = None,
         gift_only: bool = False,
     ) -> None:
         if not await self._admin_gate(interaction):
@@ -2440,7 +2674,7 @@ class FanpointCog(commands.Cog):
                     filename=name,
                     label=label if single else None,
                     price=price,
-                    theme=theme or "",
+                    category=category or "",
                     gift_only=gift_only,
                 )
                 added_ids.append(item.id)
@@ -2471,7 +2705,7 @@ class FanpointCog(commands.Cog):
         q = (current or "").strip().lower()
         out: list[app_commands.Choice[str]] = []
         for item in seal_mod.list_seals():
-            hay = f"{item.id} {item.label} {item.theme}".lower()
+            hay = f"{item.id} {item.label} {item.category}".lower()
             if q and q not in hay:
                 continue
             mark = "🎁 " if item.gift_only else ""
@@ -2572,12 +2806,12 @@ class FanpointCog(commands.Cog):
             persist=True,
         )
 
-    @seal.command(name="edit", description="既存シールの表示名・値段・テーマ・付与専用を編集")
+    @seal.command(name="edit", description="既存シールの表示名・値段・カテゴリ・付与専用を編集")
     @app_commands.describe(
         seal_id="シールID",
         label="表示名",
         price="値段（付与専用でも参考値として残せる）",
-        theme="テーマ",
+        category="カテゴリ",
         gift_only="True=付与専用／False=ショップ購入可",
     )
     @app_commands.autocomplete(seal_id=_seal_id_autocomplete)
@@ -2587,14 +2821,14 @@ class FanpointCog(commands.Cog):
         seal_id: str,
         label: str | None = None,
         price: app_commands.Range[int, 0, 100000] | None = None,
-        theme: str | None = None,
+        category: str | None = None,
         gift_only: bool | None = None,
     ) -> None:
         if not await self._admin_gate(interaction):
             return
         from fanpoint import seals as seal_mod
 
-        if label is None and price is None and theme is None and gift_only is None:
+        if label is None and price is None and category is None and gift_only is None:
             await send_ephemeral(
                 interaction,
                 msg.ADM_FAIL.format(detail="変える項目が無いよ", code="FP-SEAL-EDIT-02"),
@@ -2605,7 +2839,7 @@ class FanpointCog(commands.Cog):
             seal_id.strip(),
             label=label,
             price=int(price) if price is not None else None,
-            theme=theme,
+            category=category,
             gift_only=gift_only,
         )
         if item is None:
@@ -2735,8 +2969,9 @@ class FanpointCog(commands.Cog):
                 ids=ids_s,
             )
         await send_ephemeral(interaction, text, persist=True)
+        await self._ops_stock_check_safe()
 
-    @pet.command(name="list", description="ガチャ側／待機のペットを1枚ずつ表示する")
+    @pet.command(name="list", description="ガチャ側／待機のペットをポラロイド枠付きで1枚ずつ表示する")
     @app_commands.describe(scope="一覧の対象")
     @app_commands.choices(
         scope=[
@@ -2764,7 +2999,7 @@ class FanpointCog(commands.Cog):
             )
 
 
-    @pet.command(name="show", description="指定IDのペットを表示する")
+    @pet.command(name="show", description="指定IDのペットをポラロイド枠付きで表示する")
     @app_commands.describe(pet_id="ID（候補から選択・入力で絞り込み）")
     @app_commands.autocomplete(pet_id=_pet_id_autocomplete_fn)
     async def pet_show_cmd(self, interaction: discord.Interaction, pet_id: str) -> None:
@@ -2789,13 +3024,9 @@ class FanpointCog(commands.Cog):
             save_until=pets.format_save_until_ja(entry.save_until) if entry.save_until else "-",
             owners=len(pets.owners_of(self.store, entry.id)),
         )
-        if entry.path.is_file():
-            await send_ephemeral(
-                interaction,
-                text,
-                file=discord.File(entry.path, filename=entry.path.name),
-                persist=True,
-            )
+        file = await asyncio.to_thread(pets.album_attachment, entry)
+        if file is not None:
+            await send_ephemeral(interaction, text, file=file, persist=True)
         else:
             await send_ephemeral(interaction, text + "\n（ファイルなし）", persist=True)
 
@@ -2824,6 +3055,15 @@ class FanpointCog(commands.Cog):
                 text += f"\nDM失敗 {fails} 件"
         if result.promoted_ids or result.retired_ids:
             await self._refresh_shop_panel_safe()
+        if result.promoted_ids:
+            from fanpoint.gacha_announce import announce_pool_update
+
+            await announce_pool_update(
+                self.bot,
+                pool="pet",
+                source="promote",
+                promoted_count=len(result.promoted_ids),
+            )
         await send_ephemeral(interaction, text, persist=True)
 
     @pet.command(name="retire", description="ガチャ側から排出し保存期限フローへ")
@@ -2969,7 +3209,7 @@ class FanpointCog(commands.Cog):
             persist=True,
         )
 
-    @art.command(name="scan", description="絵ディレクトリを再スキャンする")
+    @art.command(name="scan", description="作品ディレクトリを再スキャンする")
     async def art_scan_cmd(self, interaction: discord.Interaction) -> None:
         if not await self._admin_gate(interaction):
             return
@@ -2988,12 +3228,13 @@ class FanpointCog(commands.Cog):
                 persist=True,
             )
 
-    @art.command(name="add", description="絵を1枚またはzipで待機へ（Discord添付は約20MBまで）")
+    @art.command(name="add", description="作品を1枚またはzipで待機へ（Discord添付は約20MBまで）")
     @app_commands.describe(
-        user="作者",
+        user="作者（必須。匿名でも内部記録用）",
         file="画像1枚または画像入りzip（Discord添付の上限は約20MB）",
         title="タイトル（単枚、またはzip全件に同じタイトル）",
         title_from_filename="True=zip内の各ファイル名をタイトルにする／False=付けない（既定）",
+        anonymous="True=公開・ガチャ結果を匿名表示（既定 False）",
     )
     async def art_add_cmd(
         self,
@@ -3002,6 +3243,7 @@ class FanpointCog(commands.Cog):
         file: discord.Attachment,
         title: str | None = None,
         title_from_filename: bool = False,
+        anonymous: bool = False,
     ) -> None:
         if not await self._admin_gate(interaction):
             return
@@ -3046,6 +3288,7 @@ class FanpointCog(commands.Cog):
                     content_type=None,
                     author_id=user.id,
                     title=item_title,
+                    anonymous=bool(anonymous),
                 )
                 added_ids.append(entry.id)
             except ValueError:
@@ -3059,10 +3302,16 @@ class FanpointCog(commands.Cog):
             return
         ids_s = ", ".join(f"`{i}`" for i in added_ids)
         author = await self._author_display_name(user.id)
+        visibility = (
+            msg.ADM_ART_VISIBILITY_ANON
+            if anonymous
+            else msg.ADM_ART_VISIBILITY_NAMED
+        )
         if skipped:
             text = msg.ADM_ART_ADD_PARTIAL.format(
                 count=len(added_ids),
                 author=author,
+                visibility=visibility,
                 skipped=skipped,
                 waiting=waiting_n,
                 ids=ids_s,
@@ -3071,12 +3320,14 @@ class FanpointCog(commands.Cog):
             text = msg.ADM_ART_ADD_OK.format(
                 count=len(added_ids),
                 author=author,
+                visibility=visibility,
                 waiting=waiting_n,
                 ids=ids_s,
             )
         await send_ephemeral(interaction, text, persist=True)
+        await self._ops_stock_check_safe()
 
-    @art.command(name="list", description="ガチャ側／待機の絵を1枚ずつ表示する")
+    @art.command(name="list", description="ガチャ側／待機の作品をポラロイド枠付きで1枚ずつ表示する")
     @app_commands.describe(scope="一覧の対象")
     @app_commands.choices(
         scope=[
@@ -3103,7 +3354,7 @@ class FanpointCog(commands.Cog):
                 msg.ADM_FAIL.format(detail="一覧を出せなかった", code="FP-ART-LIST-01"),
             )
 
-    @art.command(name="show", description="指定IDの絵を表示する")
+    @art.command(name="show", description="指定IDの作品をポラロイド枠付きで表示する")
     @app_commands.describe(art_id="ID（候補から選択・入力で絞り込み）")
     @app_commands.autocomplete(art_id=_art_id_autocomplete_fn)
     async def art_show_cmd(self, interaction: discord.Interaction, art_id: str) -> None:
@@ -3124,6 +3375,11 @@ class FanpointCog(commands.Cog):
             label=entry.label(),
             author=author,
             author_id=entry.author_id,
+            visibility=(
+                msg.ADM_ART_VISIBILITY_ANON
+                if arts.is_anonymous(entry)
+                else msg.ADM_ART_VISIBILITY_NAMED
+            ),
             state=_admin_art_state_label(entry),
             file=entry.file,
             queued=format_iso_ymd_hm(entry.queued_at, empty="-"),
@@ -3131,21 +3387,67 @@ class FanpointCog(commands.Cog):
             save_until=arts.format_save_until_ja(entry.save_until) if entry.save_until else "-",
             owners=len(arts.owners_of(self.store, entry.id)),
         )
-        if entry.path.is_file():
-            await send_ephemeral(
-                interaction,
-                text,
-                file=discord.File(entry.path, filename=entry.path.name),
-                persist=True,
-            )
+        # 枠はユーザー向けと同じ（匿名なら「作者：匿名」。実名は本文キャプション側）
+        public_name = (
+            msg.MSG_ART_AUTHOR_ANON if arts.is_anonymous(entry) else author
+        )
+        frame_author = arts.frame_author_caption(entry, display_name=public_name)
+        file = await asyncio.to_thread(
+            lambda: arts.album_attachment(entry, author=frame_author)
+        )
+        if file is not None:
+            await send_ephemeral(interaction, text, file=file, persist=True)
         else:
             await send_ephemeral(interaction, text + "\n（ファイルなし）", persist=True)
 
-    @art.command(name="edit", description="絵のタイトル・作者を編集する")
+    @art.command(name="submit-show", description="作品募集1件の詳細（匿名でも送信者を表示）")
+    @app_commands.describe(submission_id="募集ID（候補から選択・入力で絞り込み）")
+    @app_commands.autocomplete(submission_id=_art_submit_id_autocomplete_fn)
+    async def art_submit_show_cmd(
+        self,
+        interaction: discord.Interaction,
+        submission_id: str,
+    ) -> None:
+        if not isinstance(interaction.user, discord.Member) or not art_submits.can_review_member(
+            interaction.user
+        ):
+            await send_ephemeral(interaction, msg.ADM_ART_SUBMIT_SHOW_DENIED, persist=True)
+            return
+        row = art_submits.get_submission(self.store, submission_id)
+        if row is None:
+            await send_ephemeral(
+                interaction,
+                msg.ADM_ART_SUBMIT_SHOW_NOT_FOUND.format(id=submission_id.strip()),
+                persist=True,
+            )
+            return
+        guild = interaction.guild
+
+        def _name(uid: int) -> str | None:
+            if guild is None or not uid:
+                return None
+            m = guild.get_member(uid)
+            return m.display_name if m is not None else None
+
+        sender_id = int(row.get("user_id") or 0)
+        reviewed_by = row.get("reviewed_by")
+        reviewer_id = int(reviewed_by) if reviewed_by not in (None, "") else 0
+        await send_ephemeral(
+            interaction,
+            art_submits.format_submission_detail(
+                row,
+                sender_name=_name(sender_id),
+                reviewer_name=_name(reviewer_id),
+            ),
+            persist=True,
+        )
+
+    @art.command(name="edit", description="作品のタイトル・作者・公開匿名を編集する")
     @app_commands.describe(
         art_id="ID（候補から選択・入力で絞り込み）",
         title="タイトル（空文字で #ID に戻す）",
         user="作者",
+        anonymous="公開・ガチャ結果の匿名表示（省略時は変更なし）",
     )
     @app_commands.autocomplete(art_id=_art_id_autocomplete_fn)
     async def art_edit_cmd(
@@ -3154,11 +3456,12 @@ class FanpointCog(commands.Cog):
         art_id: str,
         title: str | None = None,
         user: discord.User | discord.Member | None = None,
+        anonymous: bool | None = None,
     ) -> None:
         if not await self._admin_gate(interaction):
             return
         aid = (art_id or "").strip()
-        if title is None and user is None:
+        if title is None and user is None and anonymous is None:
             await send_ephemeral(interaction, msg.ADM_ART_EDIT_NOOP, persist=True)
             return
         entry = arts.get_entry(aid)
@@ -3175,10 +3478,24 @@ class FanpointCog(commands.Cog):
             if entry is None:
                 await send_ephemeral(interaction, msg.ADM_ART_EDIT_NOT_FOUND.format(id=aid), persist=True)
                 return
+        if anonymous is not None:
+            entry = arts.set_anonymous(aid, bool(anonymous))
+            if entry is None:
+                await send_ephemeral(interaction, msg.ADM_ART_EDIT_NOT_FOUND.format(id=aid), persist=True)
+                return
         author = await self._author_display_name(entry.author_id)
         await send_ephemeral(
             interaction,
-            msg.ADM_ART_EDIT_OK.format(id=entry.id, label=entry.label(), author=author),
+            msg.ADM_ART_EDIT_OK.format(
+                id=entry.id,
+                label=entry.label(),
+                author=author,
+                visibility=(
+                    msg.ADM_ART_VISIBILITY_ANON
+                    if arts.is_anonymous(entry)
+                    else msg.ADM_ART_VISIBILITY_NAMED
+                ),
+            ),
             persist=True,
         )
 
@@ -3207,6 +3524,15 @@ class FanpointCog(commands.Cog):
                 text += f"\nDM失敗 {fails} 件"
         if result.promoted_ids or result.retired_ids:
             await self._refresh_shop_panel_safe()
+        if result.promoted_ids:
+            from fanpoint.gacha_announce import announce_pool_update
+
+            await announce_pool_update(
+                self.bot,
+                pool="art",
+                source="promote",
+                promoted_count=len(result.promoted_ids),
+            )
         await send_ephemeral(interaction, text, persist=True)
 
     @art.command(name="retire", description="ガチャ側から排出し保存期限フローへ")
@@ -3256,7 +3582,7 @@ class FanpointCog(commands.Cog):
         await self._refresh_shop_panel_safe()
         await send_ephemeral(interaction, text, persist=True)
 
-    @art.command(name="delete", description="絵を削除する（所持者ありは force 必須）")
+    @art.command(name="delete", description="作品を削除する（所持者ありは force 必須）")
     @app_commands.describe(
         art_id="ID（候補から選択・入力で絞り込み）",
         force="保存期限中・所持者ありの即削除",
@@ -3302,7 +3628,7 @@ class FanpointCog(commands.Cog):
         await self._refresh_shop_panel_safe()
         await send_ephemeral(interaction, msg.ADM_ART_DELETE_OK.format(id=aid), persist=True)
 
-    @art.command(name="stats", description="絵ガチャプールの統計を表示する")
+    @art.command(name="stats", description="作品ガチャプールの統計を表示する")
     async def art_stats_cmd(self, interaction: discord.Interaction) -> None:
         if not await self._admin_gate(interaction):
             return
@@ -3322,7 +3648,7 @@ class FanpointCog(commands.Cog):
             persist=True,
         )
 
-    @art.command(name="take", description="指定ユーザーから絵所持を回収する（プールは残す）")
+    @art.command(name="take", description="指定ユーザーから作品所持を回収する（プールは残す）")
     @app_commands.describe(
         user="対象メンバー",
         art_id="ID（候補から選択・入力で絞り込み）",
@@ -3378,7 +3704,7 @@ class FanpointCog(commands.Cog):
                 (
                     msg.ADM_PET_SIM_DRY.format(waiting=waiting_n, remaining=remaining, will=will)
                     + "\n"
-                    + "絵: 待機 {waiting} 枚／今月残枠 {remaining} 枚 → 投入予定 {will} 枚".format(
+                    + "作品: 待機 {waiting} 枚／今月残枠 {remaining} 枚 → 投入予定 {will} 枚".format(
                         waiting=art_waiting_n,
                         remaining=art_remaining,
                         will=art_will,
@@ -3396,11 +3722,109 @@ class FanpointCog(commands.Cog):
 
         detail = (
             f"ペット: {_format_promote_result(result)}\n"
-            f"絵: {_format_art_promote_result(art_result)}"
+            f"作品: {_format_art_promote_result(art_result)}"
         )
         await send_ephemeral(
             interaction,
             msg.ADM_PET_SIM_OK.format(detail_block=fence(detail)),
+            persist=True,
+        )
+
+    @debug.command(name="inbox-import", description="fanpoint_inbox を取り込む（dry_run 可）")
+    @app_commands.describe(dry_run="true=確認のみ／false=取込＋成功ファイル削除")
+    async def inbox_import_cmd(
+        self,
+        interaction: discord.Interaction,
+        dry_run: bool = True,
+    ) -> None:
+        if not await self._debug_gate(interaction):
+            return
+        from fanpoint import inbox_import
+        from fanpoint.textfmt import fence
+
+        if not await defer_ephemeral(interaction):
+            return
+        result = inbox_import.import_inbox(self.store, dry_run=dry_run)
+        lines = [
+            f"dry_run={dry_run}",
+            f"pets={len(result.pets_ok)} promoted={result.pets_promoted}",
+            f"arts={len(result.arts_ok)} promoted={result.arts_promoted}",
+            f"seals={len(result.seals_ok)}",
+            f"skipped={len(result.skipped)} deleted={result.deleted_files}",
+        ]
+        if result.skipped:
+            lines.append("skip:")
+            lines.extend(result.skipped[:20])
+        await send_ephemeral(
+            interaction,
+            msg.ADM_OK.format(detail=fence("\n".join(lines))),
+            persist=True,
+        )
+        if not dry_run:
+            await self._ops_stock_check_safe()
+
+    @debug.command(
+        name="run-launch-cutover",
+        description="本番切替ジョブを即時実行（危険・confirm 必須）",
+    )
+    @app_commands.describe(confirm="true で実行", force="済フラグを無視して再実行")
+    async def run_launch_cutover_cmd(
+        self,
+        interaction: discord.Interaction,
+        confirm: bool = False,
+        force: bool = False,
+    ) -> None:
+        if not await self._debug_gate(interaction):
+            return
+        if not confirm:
+            await send_ephemeral(
+                interaction,
+                msg.ADM_FAIL.format(
+                    detail="confirm=true が必要",
+                    code="FP-LAUNCH-03",
+                ),
+                persist=True,
+            )
+            return
+        from fanpoint import launch_cutover
+        from fanpoint.textfmt import fence
+
+        if not await defer_ephemeral(interaction):
+            return
+
+        async def _post_history() -> None:
+            mk = ranking.snapshot_current_month(self.store)
+            err = await self._post_history(mk)
+            if err:
+                logger.warning("debug 切替履歴: %s", err)
+
+        async def _refresh() -> None:
+            await self.refresh_rank_panels()
+            try:
+                from fanpoint.shop_panel_refresh import refresh_shop_panel
+
+                await refresh_shop_panel(self.bot)
+            except Exception:
+                logger.debug("debug 切替ショップ refresh スキップ", exc_info=True)
+
+        result = await launch_cutover.run_launch_cutover(
+            self.store,
+            guild=interaction.guild,
+            post_history=_post_history,
+            refresh_panels=_refresh,
+            force=force,
+        )
+        inbox = result.inbox
+        detail = (
+            f"ran={result.ran} reason={result.reason}\n"
+            f"users_reset={result.users_reset} history={result.history}\n"
+            f"pets={len(inbox.pets_ok) if inbox else 0} "
+            f"arts={len(inbox.arts_ok) if inbox else 0} "
+            f"seals={len(inbox.seals_ok) if inbox else 0}"
+        )
+        await send_ephemeral(
+            interaction,
+            msg.ADM_OK.format(detail=fence(detail)),
             persist=True,
         )
 
@@ -3541,7 +3965,7 @@ class FanpointCog(commands.Cog):
             persist=True,
         )
 
-    @debug.command(name="clear-art-gacha-cooldown", description="絵ガチャ冷却を解除する")
+    @debug.command(name="clear-art-gacha-cooldown", description="作品ガチャ冷却を解除する")
     @app_commands.describe(user="対象")
     async def clear_art_gacha_cooldown_cmd(
         self,
@@ -3577,7 +4001,10 @@ class FanpointCog(commands.Cog):
             persist=True,
         )
 
-    @debug.command(name="clear-question-free", description="質問箱の初回無料フラグを戻す")
+    @debug.command(
+        name="clear-question-free",
+        description="旧・質問初回無料フラグを消す（現行は毎回課金）",
+    )
     @app_commands.describe(user="対象")
     async def clear_question_free_cmd(
         self,
@@ -3884,8 +4311,9 @@ async def _send_admin_pet_list(
         pet_id=entry.id,
     )
     kwargs: dict = {"persist": True, "view": view}
-    if entry.path.is_file():
-        kwargs["file"] = discord.File(entry.path, filename=entry.path.name)
+    file = await asyncio.to_thread(pets.album_attachment, entry)
+    if file is not None:
+        kwargs["file"] = file
     await send_ephemeral(interaction, caption, **kwargs)
 
 
@@ -3925,9 +4353,8 @@ async def _edit_admin_pet_list(
         chunk=chunk,
         pet_id=entry.id,
     )
-    attachments = []
-    if entry.path.is_file():
-        attachments = [discord.File(entry.path, filename=entry.path.name)]
+    file = await asyncio.to_thread(pets.album_attachment, entry)
+    attachments = [file] if file is not None else []
     await interaction.edit_original_response(
         content=caption,
         attachments=attachments,
@@ -3945,6 +4372,7 @@ class _PetRenameModal(discord.ui.Modal):
             label=msg.ADM_PET_RENAME_LABEL,
             required=False,
             max_length=40,
+            placeholder=msg.ADM_PET_RENAME_PH,
         )
         self.add_item(self.name_input)
 
@@ -4181,6 +4609,11 @@ async def _send_admin_art_list(
         id=entry.id,
         label=entry.label(),
         author=author,
+        visibility=(
+            msg.ADM_ART_VISIBILITY_ANON
+            if arts.is_anonymous(entry)
+            else msg.ADM_ART_VISIBILITY_NAMED
+        ),
         state=_admin_art_state_label(entry),
         file=entry.file,
         extra="",
@@ -4193,8 +4626,13 @@ async def _send_admin_art_list(
         art_id=entry.id,
     )
     kwargs: dict = {"persist": True, "view": view}
-    if entry.path.is_file():
-        kwargs["file"] = discord.File(entry.path, filename=entry.path.name)
+    public_name = msg.MSG_ART_AUTHOR_ANON if arts.is_anonymous(entry) else author
+    frame_author = arts.frame_author_caption(entry, display_name=public_name)
+    file = await asyncio.to_thread(
+        lambda: arts.album_attachment(entry, author=frame_author)
+    )
+    if file is not None:
+        kwargs["file"] = file
     await send_ephemeral(interaction, caption, **kwargs)
 
 
@@ -4227,6 +4665,11 @@ async def _edit_admin_art_list(
         total=len(pool),
         id=entry.id,
         label=entry.label(),
+        visibility=(
+            msg.ADM_ART_VISIBILITY_ANON
+            if arts.is_anonymous(entry)
+            else msg.ADM_ART_VISIBILITY_NAMED
+        ),
         author=author,
         state=_admin_art_state_label(entry),
         file=entry.file,
@@ -4239,9 +4682,12 @@ async def _edit_admin_art_list(
         chunk=chunk,
         art_id=entry.id,
     )
-    attachments = []
-    if entry.path.is_file():
-        attachments = [discord.File(entry.path, filename=entry.path.name)]
+    public_name = msg.MSG_ART_AUTHOR_ANON if arts.is_anonymous(entry) else author
+    frame_author = arts.frame_author_caption(entry, display_name=public_name)
+    file = await asyncio.to_thread(
+        lambda: arts.album_attachment(entry, author=frame_author)
+    )
+    attachments = [file] if file is not None else []
     await interaction.edit_original_response(
         content=caption,
         attachments=attachments,
@@ -4259,6 +4705,7 @@ class _ArtRenameModal(discord.ui.Modal):
             label=msg.ADM_ART_RENAME_LABEL,
             required=False,
             max_length=40,
+            placeholder=msg.ADM_ART_RENAME_PH,
         )
         self.add_item(self.name_input)
 

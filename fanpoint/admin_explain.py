@@ -18,8 +18,7 @@ def explain_user(store: FanpointStore, user_id: int) -> str:
     user = store.user(user_id)
     daily_block = points.format_daily_show(store, user_id)
 
-    used_free = bool(user.get("question_used_free"))
-    next_cost = 0 if not used_free else max(0, int(cfg.FANPOINT_QUESTION_COST))
+    next_cost = max(0, int(cfg.FANPOINT_QUESTION_COST))
 
     pet_cd = int(pets.cooldown_remaining(user_id))
     art_cd = int(arts.cooldown_remaining(user_id))
@@ -111,14 +110,13 @@ def explain_message_scoring(
         # スレ先頭か返信かは呼び出し側で分岐済みの想定。ここでは両パターンを併記
         t_used = int(daily.get("gquestion_threads") or 0)
         t_cap = cfg.FANPOINT_GQUESTION_THREAD_DAY
-        r_used = int(daily.get("gquestion_replies") or 0)
-        r_cap = cfg.FANPOINT_GQUESTION_REPLY_DAY
+        r_cap = cfg.FANPOINT_GQUESTION_REPLY_PER_THREAD
         return msg.ADM_EXPLAIN_MSG_GQ.format(
             thread_gain=cfg.FANPOINT_GQUESTION_THREAD,
             thread_used=t_used,
             thread_cap=t_cap,
             reply_gain=cfg.FANPOINT_GQUESTION_REPLY,
-            reply_used=r_used,
+            reply_used="—",
             reply_cap=r_cap,
         )
     return msg.ADM_EXPLAIN_MSG_UNKNOWN.format(kind=kind)

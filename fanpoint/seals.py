@@ -10,7 +10,13 @@ from typing import Any
 
 from fanpoint import config as cfg
 from fanpoint.points import spend_total
-from fanpoint.shop_catalog import KIND_SEAL, allocate_item_id, get_catalog, slugify
+from fanpoint.shop_catalog import (
+    KIND_SEAL,
+    allocate_item_id,
+    allocate_unique_label,
+    get_catalog,
+    slugify,
+)
 from fanpoint.storage import FanpointStore
 from logging_config import get_logger
 
@@ -19,8 +25,8 @@ logger = get_logger(__name__)
 _ID_SAFE = re.compile(r"[^a-zA-Z0-9_-]+")
 
 # シール風白縁・細い外枠（出力サイズに対する比率）
-_RIM_RATIO = 0.09
-_EDGE_RATIO = 0.018
+_RIM_RATIO = 0.065  # 旧 0.09 より細め
+_EDGE_RATIO = 0.015
 _RIM_RGBA = (252, 250, 246, 255)
 _EDGE_RGBA = (210, 205, 198, 255)
 
@@ -31,7 +37,7 @@ class SealItem:
     label: str
     price: int
     file: str
-    theme: str
+    category: str
     gift_only: bool = False
 
     @property
@@ -104,14 +110,15 @@ def _item_from_row(row: dict[str, Any]) -> SealItem | None:
             return None
         price = int(row.get("price") or 0)
         label = str(row.get("label") or sid).strip() or sid
-        theme = str(row.get("theme") or "").strip()
+        # 新: category／旧: theme
+        category = str(row.get("category") or row.get("theme") or "").strip()
         gift_only = bool(row.get("gift_only"))
         return SealItem(
             id=sid,
             label=label,
             price=max(0, price),
             file=file_name,
-            theme=theme,
+            category=category,
             gift_only=gift_only,
         )
     except (TypeError, ValueError):
@@ -145,7 +152,7 @@ def add_seal_bytes(
     filename: str,
     label: str | None = None,
     price: int | None = None,
-    theme: str = "",
+    category: str = "",
     item_id: str | None = None,
     gift_only: bool = False,
 ) -> SealItem:
@@ -162,14 +169,16 @@ def add_seal_bytes(
     file_name = f"{sid}.png"
     dest = root / file_name
     dest.write_bytes(png)
-    display = (label or stem or sid).strip()[:80] or sid
+    wanted = (label or stem or sid).strip()[:80] or sid
+    existing = [s.label for s in list_seals()]
+    display = allocate_unique_label(existing, wanted, max_len=80)
     row = {
         "id": sid,
         "kind": KIND_SEAL,
         "label": display,
         "price": int(price if price is not None else cfg.FANPOINT_SEAL_PRICE_DEFAULT),
         "file": file_name,
-        "theme": (theme or "").strip()[:40],
+        "category": (category or "").strip()[:40],
         "gift_only": bool(gift_only),
     }
     catalog.upsert(row)
@@ -250,7 +259,7 @@ def update_seal(
     *,
     label: str | None = None,
     price: int | None = None,
-    theme: str | None = None,
+    category: str | None = None,
     gift_only: bool | None = None,
 ) -> SealItem | None:
     """既存シールのメタを更新。存在しなければ None。"""
@@ -260,11 +269,18 @@ def update_seal(
         return None
     updated = dict(row)
     if label is not None and label.strip():
-        updated["label"] = label.strip()[:80]
+        sid = str(seal_id).strip()
+        existing = [s.label for s in list_seals() if s.id != sid]
+        updated["label"] = allocate_unique_label(
+            existing, label.strip()[:80], max_len=80
+        )
     if price is not None:
         updated["price"] = max(0, int(price))
-    if theme is not None:
-        updated["theme"] = theme.strip()[:40]
+    if category is not None:
+        updated["category"] = category.strip()[:40]
+    elif "category" not in updated:
+        updated["category"] = str(updated.get("theme") or "").strip()[:40]
+    updated.pop("theme", None)
     if gift_only is not None:
         updated["gift_only"] = bool(gift_only)
     catalog.upsert(updated)

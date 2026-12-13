@@ -5,9 +5,22 @@ from __future__ import annotations
 import discord
 
 from bot_perms import SEND_PANEL, log_missing_channel_perms
+from fanpoint import arts
 from fanpoint import config as cfg
+from fanpoint import pets
+from fanpoint import seals as seal_mod
+from fanpoint import shop_colors
+from fanpoint import shop_shoulders
+from fanpoint.panel_message import edit_or_repost_layout
 from fanpoint.storage import get_store
-from fanpoint.views import ShopPanelView
+from fanpoint.views import (
+    CUSTOM_ART_GACHA,
+    CUSTOM_CARD_SEAL,
+    CUSTOM_COLOR,
+    CUSTOM_PET_GACHA,
+    CUSTOM_SHOULDER,
+    ShopPanelView,
+)
 from logging_config import get_logger
 
 logger = get_logger(__name__)
@@ -21,11 +34,20 @@ logger = get_logger(__name__)
 # - ガチャ当選でプールが空になった直後
 
 
-async def refresh_shop_panel(bot: discord.Client) -> bool:
-    """設置済みショップパネルを最新の disabled 状態で差し替え。成功で True。
+def expected_shop_disabled() -> dict[str, bool]:
+    return {
+        CUSTOM_PET_GACHA: not bool(pets.gacha_entries()),
+        CUSTOM_ART_GACHA: not bool(arts.gacha_entries()),
+        CUSTOM_COLOR: not bool(shop_colors.color_items()),
+        CUSTOM_SHOULDER: not bool(shop_shoulders.shoulder_items()),
+        CUSTOM_CARD_SEAL: not bool(seal_mod.list_buyable_seals()),
+    }
 
-    Components V2（LayoutView）は edit(view=) だけでは disabled が残ることがあるため、
-    shop setup と同じく旧メッセージ削除→再投稿する。
+
+async def refresh_shop_panel(bot: discord.Client) -> bool:
+    """設置済みショップパネルを最新の disabled／文言で更新。成功で True。
+
+    edit を試し、失敗または disabled が期待と違う場合のみ再投稿する。
     """
     ch_id = int(cfg.FANPOINT_SHOP_CHANNEL_ID or 0)
     if not ch_id:
@@ -42,7 +64,6 @@ async def refresh_shop_panel(bot: discord.Client) -> bool:
         except Exception:
             logger.debug("ショップパネル更新: CH取得失敗", exc_info=True)
             return False
-    # setup と同じく TextChannel のみ（Thread は GuildChannel ではない）
     if not isinstance(channel, discord.TextChannel):
         return False
     if not log_missing_channel_perms(
@@ -54,25 +75,27 @@ async def refresh_shop_panel(bot: discord.Client) -> bool:
     ):
         return False
 
-    try:
-        old = await channel.fetch_message(int(mid))
-    except discord.HTTPException:
-        old = None
-
     view = ShopPanelView()
+    expect = expected_shop_disabled()
     try:
-        sent = await channel.send(view=view)
+        sent = await edit_or_repost_layout(
+            channel,
+            old_message_id=int(mid),
+            view=view,
+            expect_disabled=expect,
+        )
     except discord.HTTPException:
-        logger.info("ショップパネル再投稿失敗 old=%s", mid, exc_info=True)
+        logger.info("ショップパネル更新失敗 old=%s", mid, exc_info=True)
         return False
 
     panels["shop_message_id"] = sent.id
     store.save()
     bot.add_view(view)
 
-    if old is not None:
-        try:
-            await old.delete()
-        except discord.HTTPException:
-            logger.debug("旧ショップパネル削除をスキップしました id=%s", mid, exc_info=True)
+    try:
+        from fanpoint.stock_alerts import check_and_notify_stock
+
+        await check_and_notify_stock(bot)
+    except Exception:
+        logger.debug("在庫アラート処理をスキップ", exc_info=True)
     return True

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+
 import discord
 
 from fanpoint import messages as msg
@@ -16,6 +18,7 @@ from bot_perms import ensure_guild_perms
 from fanpoint.config import (
     FANPOINT_ART_ALBUM_PAGE_SIZE,
     FANPOINT_ART_COST,
+    FANPOINT_CARD_SHOULDER_MAX,
     FANPOINT_ENABLED,
     FANPOINT_EXCLUDE_ROLE_IDS,
     FANPOINT_OMIKUJI_MAX,
@@ -28,6 +31,7 @@ from fanpoint.omikuji_fortunes import rank_band_stats
 from fanpoint.points import balance, roll_omikuji
 
 from fanpoint.polls import (
+    format_open_choices_text,
     format_results_text,
     get_active,
     is_active_message,
@@ -37,7 +41,7 @@ from fanpoint.polls import (
 from fanpoint.shop_colors import EquipMode
 from fanpoint.storage import get_store
 from logging_config import get_logger
-from replies import ack_component, defer_component_ephemeral, send_ephemeral
+from replies import ack_component, defer_component_ephemeral, edit_original, send_ephemeral
 
 logger = get_logger(__name__)
 
@@ -46,10 +50,18 @@ CUSTOM_OMIKUJI = "fanpoint:omikuji"
 CUSTOM_OMIKUJI_RATES = "fanpoint:omikuji_rates"
 CUSTOM_COLOR = "fanpoint:color:open"
 CUSTOM_SHOULDER = "fanpoint:shoulder:open"
-# 色・肩書きの ephemeral 装備 UI は custom_id なし（付け替え時の衝突防止）
-# 未実装枠（パネル配置・custom_id 予約）
+CUSTOM_COLOR_SELECT = "fanpoint:color:select"
+CUSTOM_COLOR_PREV = "fanpoint:color:prev"
+CUSTOM_COLOR_NEXT = "fanpoint:color:next"
+CUSTOM_SHOULDER_SELECT = "fanpoint:shoulder:select"
+CUSTOM_SHOULDER_PREV = "fanpoint:shoulder:prev"
+CUSTOM_SHOULDER_NEXT = "fanpoint:shoulder:next"
+CUSTOM_SEAL_SHOP_SELECT = "fanpoint:sealshop:select"
+CUSTOM_SEAL_SHOP_PREV = "fanpoint:sealshop:prev"
+CUSTOM_SEAL_SHOP_NEXT = "fanpoint:sealshop:next"
 CUSTOM_CARD = "fanpoint:card:open"
 CUSTOM_CARD_SEAL = "fanpoint:card:seal"
+CUSTOM_GOODS_SOON = "fanpoint:goods:soon"
 CUSTOM_PET_GACHA = "fanpoint:pet:gacha"
 CUSTOM_PET_ALBUM = "fanpoint:pet:album"
 CUSTOM_ART_GACHA = "fanpoint:art:gacha"
@@ -67,14 +79,27 @@ def _excluded(member: discord.Member | None) -> bool:
     return bool(ids & FANPOINT_EXCLUDE_ROLE_IDS)
 
 
+def _catalog_page(items: list, page: int, *, size: int = 25) -> tuple[list, int, int]:
+    """0始まり page。戻り値: chunk, page, pages。"""
+    if not items:
+        return [], 0, 1
+    pages = (len(items) + size - 1) // size
+    page = max(0, min(int(page), pages - 1))
+    start = page * size
+    return items[start : start + size], page, pages
+
+
 async def _edit_color_panel(
     interaction: discord.Interaction,
     *,
     store,
     member: discord.Member,
     preview_role_id: int | None,
+    page: int = 0,
 ) -> None:
-    view = ColorEquipView(member, store, preview_role_id=preview_role_id)
+    view = ColorEquipView(
+        member, store, preview_role_id=preview_role_id, page=page
+    )
     embed = shop_panel.build_color_embed(
         store,
         member.id,
@@ -93,17 +118,64 @@ async def _edit_shoulder_panel(
     store,
     member: discord.Member,
     preview_role_id: int | None,
+    card_state: dict | None = None,
+    page: int = 0,
 ) -> None:
-    view = ShoulderEquipView(member, store, preview_role_id=preview_role_id)
+    view = ShoulderEquipView(
+        member,
+        store,
+        preview_role_id=preview_role_id,
+        card_state=card_state,
+        page=page,
+    )
     embed = shop_panel.build_shoulder_embed(
         store,
         member.id,
         preview_role_id=preview_role_id,
     )
+    kwargs: dict = {"embed": embed, "view": view}
+    if card_state is not None:
+        kwargs["content"] = ""
+        kwargs["attachments"] = []
     if interaction.response.is_done():
-        await interaction.edit_original_response(embed=embed, view=view)
+        await interaction.edit_original_response(**kwargs)
     else:
-        await interaction.response.edit_message(embed=embed, view=view)
+        await interaction.response.edit_message(**kwargs)
+
+
+async def open_shoulder_for_card(
+    interaction: discord.Interaction,
+    *,
+    card_state: dict,
+    member: discord.Member,
+) -> None:
+    """カード編集から肩書き購入／付け替えへ（同じ ephemeral を差し替え）。"""
+    items = shop_shoulders.shoulder_items()
+    if not items:
+        await send_ephemeral(interaction, msg.MSG_SHOULDER_EMPTY)
+        return
+    store = get_store()
+    shop_shoulders.purge_expired(store, member.id, save=True)
+    preview_id = shop_shoulders.equipped_id(store.user(member.id))
+    view = ShoulderEquipView(
+        member,
+        store,
+        preview_role_id=preview_id,
+        card_state=card_state,
+    )
+    embed = shop_panel.build_shoulder_embed(
+        store,
+        member.id,
+        preview_role_id=preview_id,
+    )
+    await edit_original(
+        interaction,
+        persist=True,
+        content="",
+        embed=embed,
+        attachments=[],
+        view=view,
+    )
 
 
 class ShopPanelView(discord.ui.LayoutView):
@@ -157,6 +229,19 @@ class ShopPanelView(discord.ui.LayoutView):
                 _ShopCardButton(),
                 _ShopCardSealButton(disabled=seal_empty),
             )
+        )
+        self.add_item(discord.ui.Separator(spacing=discord.SeparatorSpacing.large))
+        self.add_item(discord.ui.TextDisplay(shop_panel.build_goods_section()))
+        self.add_item(discord.ui.ActionRow(_ShopGoodsSoonButton()))
+
+
+class _ShopGoodsSoonButton(discord.ui.Button):
+    def __init__(self) -> None:
+        super().__init__(
+            label=msg.MSG_BTN_GOODS_SOON,
+            style=discord.ButtonStyle.secondary,
+            custom_id=CUSTOM_GOODS_SOON,
+            disabled=True,
         )
 
 
@@ -275,12 +360,26 @@ class _ShopPetGachaButton(discord.ui.Button):
                 )
                 return
             _, total = balance(store, uid)
-            has_title = bool((entry.display_name or "").strip())
-            title_block = shop_panel.gacha_title_block(
+            from fanpoint.gacha_frame import compose_pet_gacha_card
+
+            framed = await asyncio.to_thread(
+                compose_pet_gacha_card,
+                entry.path,
                 entry.label(),
-                has_title=has_title,
-                titled=msg.MSG_PET_GACHA_TITLE,
-                id_only=msg.MSG_PET_GACHA_ID_ONLY,
+            )
+            # 枠付きは画像キャプションが正。枠なしのときだけ本文にタイトルを出す
+            if framed:
+                title_line = ""
+            else:
+                has_title = bool((entry.display_name or "").strip())
+                title_line = shop_panel.gacha_title_block(
+                    entry.label(),
+                    has_title=has_title,
+                    titled=msg.MSG_PET_GACHA_TITLE,
+                    id_only=msg.MSG_PET_GACHA_ID_ONLY,
+                )
+            out_name = (
+                f"pet_gacha_{entry.id}.png" if framed else entry.path.name
             )
             await gacha_fx.play_gacha_fx(
                 interaction,
@@ -288,10 +387,11 @@ class _ShopPetGachaButton(discord.ui.Button):
                 rolling_1=msg.MSG_PET_GACHA_ROLLING_1,
                 rolling_2=msg.MSG_PET_GACHA_ROLLING_2,
                 result_content=msg.MSG_PET_GACHA_OK.format(
-                    title_block=title_block, price=price, total=total
+                    title_line=title_line, price=price, total=total
                 ),
                 image_path=entry.path,
-                filename=entry.path.name,
+                filename=out_name,
+                image_bytes=framed,
             )
             if not pets.gacha_entries():
                 from fanpoint.shop_panel_refresh import refresh_shop_panel
@@ -343,6 +443,16 @@ async def _author_display_name(
         return member.display_name
     except Exception:
         return msg.MSG_ART_AUTHOR_UNKNOWN
+
+
+async def _art_public_author(
+    guild: discord.Guild | None,
+    entry: arts.ArtEntry,
+) -> str:
+    """ガチャ結果・所持など一般向け。匿名なら実名を出さない。"""
+    if arts.is_anonymous(entry):
+        return msg.MSG_ART_AUTHOR_ANON
+    return await _author_display_name(guild, entry.author_id)
 
 
 class _ShopArtGachaButton(discord.ui.Button):
@@ -403,13 +513,30 @@ class _ShopArtGachaButton(discord.ui.Button):
                 )
                 return
             _, total = balance(store, uid)
-            author = await _author_display_name(interaction.guild, entry.author_id)
-            has_title = bool((entry.display_name or "").strip())
-            title_block = shop_panel.gacha_title_block(
-                entry.label(),
-                has_title=has_title,
-                titled=msg.MSG_ART_GACHA_TITLE,
-                id_only=msg.MSG_ART_GACHA_ID_ONLY,
+            public_author = await _art_public_author(interaction.guild, entry)
+            frame_author = arts.frame_author_caption(entry, display_name=public_author)
+            from fanpoint.gacha_frame import compose_art_gacha_card
+
+            framed = await asyncio.to_thread(
+                lambda: compose_art_gacha_card(
+                    entry.path, entry.label(), author=frame_author
+                )
+            )
+            # 枠付きは画像キャプションが正。枠なしのときだけ本文にタイトル／作者
+            if framed:
+                title_block = ""
+                author_block = ""
+            else:
+                has_title = bool((entry.display_name or "").strip())
+                title_block = shop_panel.gacha_title_block(
+                    entry.label(),
+                    has_title=has_title,
+                    titled=msg.MSG_ART_GACHA_TITLE,
+                    id_only=msg.MSG_ART_GACHA_ID_ONLY,
+                )
+                author_block = msg.MSG_ART_GACHA_AUTHOR.format(author=public_author)
+            out_name = (
+                f"art_gacha_{entry.id}.png" if framed else entry.path.name
             )
             await gacha_fx.play_gacha_fx(
                 interaction,
@@ -418,12 +545,13 @@ class _ShopArtGachaButton(discord.ui.Button):
                 rolling_2=msg.MSG_ART_GACHA_ROLLING_2,
                 result_content=msg.MSG_ART_GACHA_OK.format(
                     title_block=title_block,
-                    author=author,
+                    author_block=author_block,
                     price=price,
                     total=total,
                 ),
                 image_path=entry.path,
-                filename=entry.path.name,
+                filename=out_name,
+                image_bytes=framed,
             )
             if not arts.gacha_entries():
                 from fanpoint.shop_panel_refresh import refresh_shop_panel
@@ -529,7 +657,7 @@ async def _send_pet_album(interaction: discord.Interaction, *, page: int) -> Non
     if total <= 0 or not items:
         await send_ephemeral(interaction, msg.MSG_PET_ALBUM_EMPTY, persist=True)
         return
-    files = pets.album_attachments(items)
+    files = await asyncio.to_thread(pets.album_attachments, items)
     if not files:
         logger.warning("ペット所持一覧の画像なし user=%s code=FP-PET-FILE-02", interaction.user.id)
         await send_ephemeral(
@@ -548,13 +676,28 @@ async def _send_pet_album(interaction: discord.Interaction, *, page: int) -> Non
     )
 
 
+async def _art_frame_authors(
+    guild: discord.Guild | None,
+    items: list[tuple[arts.ArtEntry, dict]],
+) -> dict[str, str | None]:
+    """枠用作者ラベル（匿名は「作者：匿名」）。"""
+    out: dict[str, str | None] = {}
+    for entry, _row in items:
+        name = await _art_public_author(guild, entry)
+        out[entry.id] = arts.frame_author_caption(entry, display_name=name)
+    return out
+
+
 async def _send_art_album(interaction: discord.Interaction, *, page: int) -> None:
     store = get_store()
     items, cur, pages, total = arts.album_grid(store, interaction.user.id, page=page)
     if total <= 0 or not items:
         await send_ephemeral(interaction, msg.MSG_ART_ALBUM_EMPTY, persist=True)
         return
-    files = arts.album_attachments(items)
+    authors = await _art_frame_authors(interaction.guild, items)
+    files = await asyncio.to_thread(
+        lambda: arts.album_attachments(items, authors=authors)
+    )
     if not files:
         logger.warning("絵所持一覧の画像なし user=%s code=FP-ART-FILE-02", interaction.user.id)
         await send_ephemeral(
@@ -658,7 +801,7 @@ async def _edit_pet_album(
                 view=None,
             )
             return
-        files = pets.album_attachments(items)
+        files = await asyncio.to_thread(pets.album_attachments, items)
         if not files:
             logger.warning(
                 "ペット所持ページ画像なし user=%s page=%s code=FP-PET-FILE-02",
@@ -774,7 +917,10 @@ async def _edit_art_album(
                 view=None,
             )
             return
-        files = arts.album_attachments(items)
+        authors = await _art_frame_authors(interaction.guild, items)
+        files = await asyncio.to_thread(
+            lambda: arts.album_attachments(items, authors=authors)
+        )
         if not files:
             logger.warning(
                 "絵所持ページ画像なし user=%s page=%s code=FP-ART-FILE-02",
@@ -1002,11 +1148,25 @@ class ColorEquipView(discord.ui.View):
         store,
         *,
         preview_role_id: int | None = None,
+        page: int = 0,
     ) -> None:
         super().__init__(timeout=180)
         self.member_id = member.id
         self.preview_role_id = preview_role_id
-        self.add_item(_ColorSelect(member, store, preview_role_id=preview_role_id))
+        self.page = page
+        items = shop_colors.color_items()
+        chunk, page_n, pages = _catalog_page(items, page)
+        self.page = page_n
+        self.add_item(
+            _ColorSelect(
+                member,
+                store,
+                preview_role_id=preview_role_id,
+                items=chunk,
+                page=page_n,
+                pages=pages,
+            )
+        )
         self.add_item(
             _ColorModeButton(member, store, preview_role_id=preview_role_id, mode="perm")
         )
@@ -1014,6 +1174,23 @@ class ColorEquipView(discord.ui.View):
             _ColorModeButton(member, store, preview_role_id=preview_role_id, mode="rental")
         )
         self.add_item(_ColorUnequipButton())
+        if pages > 1:
+            self.add_item(
+                _ColorPageButton(
+                    delta=-1,
+                    page=page_n,
+                    pages=pages,
+                    preview_role_id=preview_role_id,
+                )
+            )
+            self.add_item(
+                _ColorPageButton(
+                    delta=1,
+                    page=page_n,
+                    pages=pages,
+                    preview_role_id=preview_role_id,
+                )
+            )
 
 
 class _ColorSelect(discord.ui.Select["ColorEquipView"]):
@@ -1023,15 +1200,19 @@ class _ColorSelect(discord.ui.Select["ColorEquipView"]):
         store,
         *,
         preview_role_id: int | None = None,
+        items: list | None = None,
+        page: int = 0,
+        pages: int = 1,
     ) -> None:
         shop_colors.purge_expired(store, member.id, save=True)
-        items = shop_colors.color_items()
+        if items is None:
+            items, page, pages = _catalog_page(shop_colors.color_items(), page)
         user = store.user(member.id)
         owned = shop_colors.owned_ids(user)
         rentals = shop_colors.rental_expires_map(user)
         equipped = shop_colors.equipped_id(user)
         options: list[discord.SelectOption] = []
-        for item in items[:25]:
+        for item in items:
             if item.role_id == equipped:
                 label = msg.MSG_COLOR_LABEL_EQUIPPED.format(label=item.label)
                 desc = msg.MSG_COLOR_OPT_SWAP
@@ -1057,13 +1238,25 @@ class _ColorSelect(discord.ui.Select["ColorEquipView"]):
             if emoji is not None:
                 opt.emoji = emoji
             options.append(opt)
+        if not options:
+            options = [
+                discord.SelectOption(
+                    label=msg.MSG_COLOR_SELECT_PLACEHOLDER[:100],
+                    value="0",
+                )
+            ]
+        ph = msg.MSG_COLOR_SELECT_PLACEHOLDER
+        if pages > 1:
+            ph = f"{ph}（{page + 1}/{pages}）"
         super().__init__(
-            placeholder=msg.MSG_COLOR_SELECT_PLACEHOLDER,
+            placeholder=ph[:150],
             min_values=1,
             max_values=1,
             options=options,
             row=0,
+            custom_id=CUSTOM_COLOR_SELECT,
         )
+        self._page = page
 
     async def callback(self, interaction: discord.Interaction) -> None:
         if not await ack_component(interaction):
@@ -1079,19 +1272,62 @@ class _ColorSelect(discord.ui.Select["ColorEquipView"]):
         except (TypeError, ValueError):
             await send_ephemeral(interaction, msg.MSG_COLOR_NOT_FOUND)
             return
+        if role_id <= 0:
+            return
         store = get_store()
         if shop_colors.find_item(role_id) is None:
             await send_ephemeral(interaction, msg.MSG_COLOR_NOT_FOUND)
             return
+        page = self._page
+        parent = self.view
+        if isinstance(parent, ColorEquipView):
+            page = parent.page
         try:
             await _edit_color_panel(
                 interaction,
                 store=store,
                 member=interaction.user,
                 preview_role_id=role_id,
+                page=page,
             )
         except discord.HTTPException:
             logger.warning("色プレビュー更新に失敗しました user=%s", interaction.user.id)
+
+
+class _ColorPageButton(discord.ui.Button["ColorEquipView"]):
+    def __init__(
+        self,
+        *,
+        delta: int,
+        page: int,
+        pages: int,
+        preview_role_id: int | None,
+    ) -> None:
+        going_prev = delta < 0
+        super().__init__(
+            label=msg.MSG_BTN_PET_PREV if going_prev else msg.MSG_BTN_PET_NEXT,
+            style=discord.ButtonStyle.secondary,
+            row=2,
+            custom_id=CUSTOM_COLOR_PREV if going_prev else CUSTOM_COLOR_NEXT,
+            disabled=(page <= 0) if going_prev else (page >= pages - 1),
+        )
+        self.delta = delta
+        self.page = page
+        self.preview_role_id = preview_role_id
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        if not await ack_component(interaction):
+            return
+        if not isinstance(interaction.user, discord.Member):
+            return
+        store = get_store()
+        await _edit_color_panel(
+            interaction,
+            store=store,
+            member=interaction.user,
+            preview_role_id=self.preview_role_id,
+            page=self.page + self.delta,
+        )
 
 
 class _ColorModeButton(discord.ui.Button["ColorEquipView"]):
@@ -1221,12 +1457,14 @@ class _ColorModeButton(discord.ui.Button["ColorEquipView"]):
             logger.exception("色購入の点消費に失敗しました code=FP-COLOR-SPEND-01")
             await send_ephemeral(interaction, msg.MSG_ERR_GENERIC.format(code="FP-COLOR-SPEND-01"))
             return
+        page = self.view.page if isinstance(self.view, ColorEquipView) else 0
         try:
             await _edit_color_panel(
                 interaction,
                 store=store,
                 member=interaction.user,
                 preview_role_id=role_id,
+                page=page,
             )
         except discord.HTTPException:
             logger.warning("色装備後のパネル更新に失敗しました user=%s", interaction.user.id)
@@ -1281,12 +1519,14 @@ class _ColorUnequipButton(discord.ui.Button["ColorEquipView"]):
             )
             return
         shop_colors.commit_unequip(store, interaction.user.id)
+        page = self.view.page if isinstance(self.view, ColorEquipView) else 0
         try:
             await _edit_color_panel(
                 interaction,
                 store=store,
                 member=interaction.user,
                 preview_role_id=None,
+                page=page,
             )
         except discord.HTTPException:
             logger.warning("色解除後のパネル更新に失敗しました user=%s", interaction.user.id)
@@ -1300,11 +1540,27 @@ class ShoulderEquipView(discord.ui.View):
         store,
         *,
         preview_role_id: int | None = None,
+        card_state: dict | None = None,
+        page: int = 0,
     ) -> None:
-        super().__init__(timeout=180)
+        # カード編集から来たときは編集画面と同じ 600 秒（戻る前に切れないように）
+        super().__init__(timeout=600 if card_state is not None else 180)
         self.member_id = member.id
         self.preview_role_id = preview_role_id
-        self.add_item(_ShoulderSelect(member, store, preview_role_id=preview_role_id))
+        self.card_state = card_state
+        items = shop_shoulders.shoulder_items()
+        chunk, page_n, pages = _catalog_page(items, page)
+        self.page = page_n
+        self.add_item(
+            _ShoulderSelect(
+                member,
+                store,
+                preview_role_id=preview_role_id,
+                items=chunk,
+                page=page_n,
+                pages=pages,
+            )
+        )
         self.add_item(
             _ShoulderModeButton(member, store, preview_role_id=preview_role_id, mode="perm")
         )
@@ -1312,6 +1568,27 @@ class ShoulderEquipView(discord.ui.View):
             _ShoulderModeButton(member, store, preview_role_id=preview_role_id, mode="rental")
         )
         self.add_item(_ShoulderUnequipButton())
+        if pages > 1:
+            self.add_item(
+                _ShoulderPageButton(
+                    delta=-1,
+                    page=page_n,
+                    pages=pages,
+                    preview_role_id=preview_role_id,
+                    card_state=card_state,
+                )
+            )
+            self.add_item(
+                _ShoulderPageButton(
+                    delta=1,
+                    page=page_n,
+                    pages=pages,
+                    preview_role_id=preview_role_id,
+                    card_state=card_state,
+                )
+            )
+        if card_state is not None:
+            self.add_item(_ShoulderBackToCardButton())
 
 
 class _ShoulderSelect(discord.ui.Select["ShoulderEquipView"]):
@@ -1321,15 +1598,19 @@ class _ShoulderSelect(discord.ui.Select["ShoulderEquipView"]):
         store,
         *,
         preview_role_id: int | None = None,
+        items: list | None = None,
+        page: int = 0,
+        pages: int = 1,
     ) -> None:
         shop_shoulders.purge_expired(store, member.id, save=True)
-        items = shop_shoulders.shoulder_items()
+        if items is None:
+            items, page, pages = _catalog_page(shop_shoulders.shoulder_items(), page)
         user = store.user(member.id)
         owned = shop_shoulders.owned_ids(user)
         rentals = shop_shoulders.rental_expires_map(user)
         equipped = shop_shoulders.equipped_id(user)
         options: list[discord.SelectOption] = []
-        for item in items[:25]:
+        for item in items:
             if item.role_id == equipped:
                 label = msg.MSG_SHOULDER_LABEL_EQUIPPED.format(label=item.label)
                 desc = msg.MSG_SHOULDER_OPT_SWAP
@@ -1353,13 +1634,25 @@ class _ShoulderSelect(discord.ui.Select["ShoulderEquipView"]):
                     default=item.role_id == (preview_role_id or equipped),
                 )
             )
+        if not options:
+            options = [
+                discord.SelectOption(
+                    label=msg.MSG_SHOULDER_SELECT_PLACEHOLDER[:100],
+                    value="0",
+                )
+            ]
+        ph = msg.MSG_SHOULDER_SELECT_PLACEHOLDER
+        if pages > 1:
+            ph = f"{ph}（{page + 1}/{pages}）"
         super().__init__(
-            placeholder=msg.MSG_SHOULDER_SELECT_PLACEHOLDER,
+            placeholder=ph[:150],
             min_values=1,
             max_values=1,
             options=options,
             row=0,
+            custom_id=CUSTOM_SHOULDER_SELECT,
         )
+        self._page = page
 
     async def callback(self, interaction: discord.Interaction) -> None:
         if not await ack_component(interaction):
@@ -1375,19 +1668,66 @@ class _ShoulderSelect(discord.ui.Select["ShoulderEquipView"]):
         except (TypeError, ValueError):
             await send_ephemeral(interaction, msg.MSG_SHOULDER_NOT_FOUND)
             return
+        if role_id <= 0:
+            return
         store = get_store()
         if shop_shoulders.find_item(role_id) is None:
             await send_ephemeral(interaction, msg.MSG_SHOULDER_NOT_FOUND)
             return
+        card_state = self.view.card_state if isinstance(self.view, ShoulderEquipView) else None
+        page = self._page
+        if isinstance(self.view, ShoulderEquipView):
+            page = self.view.page
         try:
             await _edit_shoulder_panel(
                 interaction,
                 store=store,
                 member=interaction.user,
                 preview_role_id=role_id,
+                card_state=card_state,
+                page=page,
             )
         except discord.HTTPException:
             logger.warning("肩書きプレビュー更新に失敗しました user=%s", interaction.user.id)
+
+
+class _ShoulderPageButton(discord.ui.Button["ShoulderEquipView"]):
+    def __init__(
+        self,
+        *,
+        delta: int,
+        page: int,
+        pages: int,
+        preview_role_id: int | None,
+        card_state: dict | None,
+    ) -> None:
+        going_prev = delta < 0
+        super().__init__(
+            label=msg.MSG_BTN_PET_PREV if going_prev else msg.MSG_BTN_PET_NEXT,
+            style=discord.ButtonStyle.secondary,
+            row=2,
+            custom_id=CUSTOM_SHOULDER_PREV if going_prev else CUSTOM_SHOULDER_NEXT,
+            disabled=(page <= 0) if going_prev else (page >= pages - 1),
+        )
+        self.delta = delta
+        self.page = page
+        self.preview_role_id = preview_role_id
+        self.card_state = card_state
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        if not await ack_component(interaction):
+            return
+        if not isinstance(interaction.user, discord.Member):
+            return
+        store = get_store()
+        await _edit_shoulder_panel(
+            interaction,
+            store=store,
+            member=interaction.user,
+            preview_role_id=self.preview_role_id,
+            card_state=self.card_state,
+            page=self.page + self.delta,
+        )
 
 
 class _ShoulderModeButton(discord.ui.Button["ShoulderEquipView"]):
@@ -1520,12 +1860,21 @@ class _ShoulderModeButton(discord.ui.Button["ShoulderEquipView"]):
             logger.exception("肩書き購入の点消費に失敗しました code=FP-SHOULDER-SPEND-01")
             await send_ephemeral(interaction, msg.MSG_ERR_GENERIC.format(code="FP-SHOULDER-SPEND-01"))
             return
+        card_state = parent.card_state if isinstance(parent, ShoulderEquipView) else None
+        if card_state is not None:
+            ids = [int(x) for x in (card_state.get("shoulder_ids") or [])]
+            if role_id not in ids and len(ids) < int(FANPOINT_CARD_SHOULDER_MAX):
+                ids.append(role_id)
+                card_state["shoulder_ids"] = ids
+        page = self.view.page if isinstance(self.view, ShoulderEquipView) else 0
         try:
             await _edit_shoulder_panel(
                 interaction,
                 store=store,
                 member=interaction.user,
                 preview_role_id=role_id,
+                card_state=card_state,
+                page=page,
             )
         except discord.HTTPException:
             logger.warning("肩書き装備後のパネル更新に失敗しました user=%s", interaction.user.id)
@@ -1584,20 +1933,45 @@ class _ShoulderUnequipButton(discord.ui.Button["ShoulderEquipView"]):
             )
             return
         shop_shoulders.commit_unequip(store, interaction.user.id)
+        card_state = self.view.card_state if isinstance(self.view, ShoulderEquipView) else None
+        page = self.view.page if isinstance(self.view, ShoulderEquipView) else 0
         try:
             await _edit_shoulder_panel(
                 interaction,
                 store=store,
                 member=interaction.user,
                 preview_role_id=None,
+                card_state=card_state,
+                page=page,
             )
         except discord.HTTPException:
             logger.warning("肩書き解除後のパネル更新に失敗しました user=%s", interaction.user.id)
         await send_ephemeral(interaction, msg.MSG_SHOULDER_UNEQUIPPED)
 
 
+class _ShoulderBackToCardButton(discord.ui.Button["ShoulderEquipView"]):
+    def __init__(self) -> None:
+        super().__init__(
+            label=msg.MSG_CARD_BTN_BACK,
+            style=discord.ButtonStyle.secondary,
+            row=2,
+        )
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        if not await ack_component(interaction):
+            return
+        assert self.view is not None
+        from fanpoint.card_views import restore_card_editor
+
+        await restore_card_editor(
+            interaction,
+            member_id=self.view.member_id,
+            state=self.view.card_state or {},
+        )
+
+
 class PollVoteView(discord.ui.LayoutView):
-    """Components V2: 見出し・質問・集計・ボタン。"""
+    """Components V2: 見出し・質問・（締め時のみ集計）・ボタン。"""
 
     def __init__(self, active: dict, *, closed: bool | None = None) -> None:
         super().__init__(timeout=None)
@@ -1607,12 +1981,15 @@ class PollVoteView(discord.ui.LayoutView):
         oa = str(active.get("option_a") or "A")
         ob = str(active.get("option_b") or "B")
 
-        # 見出し＋質問＋集計（質問は太字のまま。コードブロックだと見づらい）
         # 受付中のみ @everyone（締め後は外す。編集では再通知されない）
+        # 受付中は集計を出さない（周りに流されない）。締め後だけ公開集計
         head = poll_header(active, closed=is_closed)
         if not is_closed and FANPOINT_POLL_MENTION_EVERYONE:
             head = f"{msg.MSG_POLL_MENTION_EVERYONE}\n{head}"
-        body = f"{head}\n\n**{q}**\n\n{format_results_text(active)}"
+        if is_closed:
+            body = f"{head}\n\n**{q}**\n\n{format_results_text(active)}"
+        else:
+            body = f"{head}\n\n**{q}**\n\n{format_open_choices_text(active)}"
         self.add_item(discord.ui.TextDisplay(body))
         if not is_closed:
             self.add_item(discord.ui.TextDisplay(msg.MSG_POLL_FOOTER.format(pts=pts)))
@@ -1626,12 +2003,10 @@ class PollVoteView(discord.ui.LayoutView):
 
 class _PollButton(discord.ui.Button):
     def __init__(self, label: str, choice: str, custom_id: str) -> None:
-        emoji = msg.MSG_EMOJI_POLL_A if choice == "a" else msg.MSG_EMOJI_POLL_B
         super().__init__(
             label=label,
             style=discord.ButtonStyle.primary if choice == "a" else discord.ButtonStyle.secondary,
             custom_id=custom_id,
-            emoji=emoji,
         )
         self.choice = choice
 
@@ -1677,30 +2052,19 @@ class _PollButton(discord.ui.Button):
             if status == "denied":
                 await send_ephemeral(interaction, msg.MSG_POLL_DENIED)
                 return
-            if status == "ok":
-                await send_ephemeral(
-                    interaction,
-                    msg.MSG_POLL_THANKS.format(pts=pts),
-                    persist=True,
-                )
-            else:
-                await send_ephemeral(interaction, msg.MSG_POLL_CHANGED)
-
             active = get_active(store)
-            if active and interaction.message is not None and is_active_message(active, mid):
-                try:
-                    await interaction.message.edit(
-                        content=None, view=PollVoteView(active)
-                    )
-                except Exception as exc:
-                    from fanpoint.discord_safe import log_message_gone_or_http
-
-                    log_message_gone_or_http(
-                        logger,
-                        exc,
-                        gone=f"アンケート投票後の更新スキップ（投稿なし） id={mid}",
-                        other=f"アンケート投票後の更新に失敗しました id={mid}",
-                    )
+            results = format_results_text(active) if active else ""
+            mid_block = (
+                f"{msg.MSG_POLL_RESULTS_HEADING}\n{results}" if results else ""
+            )
+            if status == "ok":
+                body = msg.MSG_POLL_THANKS.format(pts=pts)
+            else:
+                body = msg.MSG_POLL_CHANGED
+            if mid_block:
+                body = f"{body}\n\n{mid_block}"
+            await send_ephemeral(interaction, body, persist=True)
+            # 受付中の公開投稿は集計を出さないため、投票後の message.edit は不要
         except Exception:
             logger.exception("アンケート投票に失敗しました code=FP-POLL-VOTE-01")
             await send_ephemeral(interaction, msg.MSG_ERR_GENERIC.format(code="FP-POLL-VOTE-01"))

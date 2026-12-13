@@ -59,31 +59,23 @@ def test_grant_balance_add_and_floor(tmp_path: Path) -> None:
 
 def test_clear_question_free(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setattr(cfg, "FANPOINT_ENABLED", True)
+    monkeypatch.setattr(cfg, "FANPOINT_QUESTION_COST", 0)
     monkeypatch.setattr(cfg, "FANPOINT_QUESTION_COOLDOWN_SECONDS", 0)
     store = FanpointStore(tmp_path / "fp.json")
-    prep = questions.prepare_submit(
-        store, 7, anonymous=True, text_raw="hello", excluded=False
-    )
-    committed = questions.commit_submit(
-        store,
-        7,
-        anonymous=True,
-        display_name=prep.display_name,
-        text=prep.text,
-        cost=0,
-    )
-    questions.attach_staff_message(store, committed.question_id or "", 1)
+    store.user(7)["question_used_free"] = True
+    store.save()
     assert store.user(7).get("question_used_free") is True
     admin_debug.clear_question_free(store, 7)
     assert store.user(7).get("question_used_free") is False
-    prep2 = questions.prepare_submit(
+    prep = questions.prepare_submit(
         store, 7, anonymous=True, text_raw="again", excluded=False
     )
-    assert prep2.status == "ok" and prep2.cost == 0
+    assert prep.status == "ok" and prep.cost == 0
 
 
 def test_question_list_and_show_helpers(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setattr(cfg, "FANPOINT_ENABLED", True)
+    monkeypatch.setattr(cfg, "FANPOINT_QUESTION_COST", 0)
     monkeypatch.setattr(cfg, "FANPOINT_QUESTION_COOLDOWN_SECONDS", 0)
     store = FanpointStore(tmp_path / "fp.json")
     for text in ("a", "b"):
@@ -137,4 +129,4 @@ def test_explain_user_and_message(tmp_path: Path, monkeypatch) -> None:
 def test_format_daily_show_includes_question(tmp_path: Path) -> None:
     store = FanpointStore(tmp_path / "fp.json")
     text = points.format_daily_show(store, 99)
-    assert "質問箱" in text
+    assert "おしーそへ送る" in text

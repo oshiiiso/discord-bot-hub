@@ -19,6 +19,22 @@ from replies import ack_component, edit_original, send_ephemeral
 
 logger = get_logger(__name__)
 
+CUSTOM_SEAL_SHOP_SELECT = "fanpoint:sealshop:select"
+CUSTOM_SEAL_SHOP_PREV = "fanpoint:sealshop:prev"
+CUSTOM_SEAL_SHOP_NEXT = "fanpoint:sealshop:next"
+_PAGE_PREV = "__page_prev__"
+_PAGE_NEXT = "__page_next__"
+
+
+def _catalog_page(items: list, page: int, *, size: int = 25) -> tuple[list, int, int]:
+    """0始まり page。戻り値: chunk, page, pages。"""
+    if not items:
+        return [], 0, 1
+    pages = (len(items) + size - 1) // size
+    page = max(0, min(int(page), pages - 1))
+    start = page * size
+    return items[start : start + size], page, pages
+
 
 def _accent_from_member(member: discord.Member) -> tuple[int, int, int] | None:
     # 装備色ロールがあればその色
@@ -44,6 +60,24 @@ def _shoulder_labels(member: discord.Member, role_ids: list[int]) -> list[str]:
     return out
 
 
+def _merge_select_order(previous: list, values: list, *, max_n: int) -> list:
+    """Select の戻りはオプション定義順になりがちなので、既存の選択順を優先してマージする。
+
+    残っている選択は previous の順を維持し、新規だけ values 順で末尾へ足す。
+    """
+    chosen = set(values)
+    out = [x for x in previous if x in chosen]
+    seen = set(out)
+    for x in values:
+        if x in seen:
+            continue
+        out.append(x)
+        seen.add(x)
+        if len(out) >= max_n:
+            break
+    return out[:max_n]
+
+
 async def _avatar_bytes(user: discord.abc.User) -> bytes | None:
     try:
         asset = user.display_avatar.replace(size=256)
@@ -56,7 +90,9 @@ async def _avatar_bytes(user: discord.abc.User) -> bytes | None:
 async def render_for_member(
     member: discord.Member,
     *,
-    intro: str,
+    games: str = "",
+    activity: str = "",
+    blurb: str = "",
     bg_id: str,
     frame_id: str,
     seal_ids: list[str],
@@ -65,7 +101,9 @@ async def render_for_member(
     av = await _avatar_bytes(member)
     return card.render_profile_card(
         display_name=member.display_name,
-        intro=intro,
+        games=games,
+        activity=activity,
+        blurb=blurb,
         accent_rgb=_accent_from_member(member),
         bg_id=bg_id,
         frame_id=frame_id,
@@ -88,13 +126,16 @@ class CardEditorView(discord.ui.View):
         self.add_item(_ShoulderSelect(member, state))
         self.add_item(_IntroButton())
         self.add_item(_BuySealButton())
+        self.add_item(_BuyShoulderButton())
         self.add_item(_PostButton())
 
 
 def _state_from_user(user: dict[str, Any]) -> dict[str, Any]:
     c = card.ensure_card(user)
     return {
-        "intro": str(c.get("intro") or ""),
+        "games": str(c.get("games") or ""),
+        "activity": str(c.get("activity") or ""),
+        "blurb": str(c.get("blurb") or ""),
         "bg_id": str(c.get("bg_id") or card.BG_NONE),
         "frame_id": str(c.get("frame_id") or card.FRAME_NONE),
         "seal_ids": list(c.get("seal_ids") or []),
@@ -113,7 +154,9 @@ async def open_card_editor(interaction: discord.Interaction) -> None:
     try:
         png = await render_for_member(
             interaction.user,
-            intro=state["intro"],
+            games=state["games"],
+            activity=state["activity"],
+            blurb=state["blurb"],
             bg_id=state["bg_id"],
             frame_id=state["frame_id"],
             seal_ids=state["seal_ids"],
@@ -128,7 +171,14 @@ async def open_card_editor(interaction: discord.Interaction) -> None:
     view = CardEditorView(interaction.user, state)
     await send_ephemeral(
         interaction,
-        content=msg.MSG_CARD_EDITOR.format(price=price, max_intro=cfg.FANPOINT_CARD_INTRO_MAX),
+        content=msg.MSG_CARD_EDITOR.format(
+            price=price,
+            max_field=max(
+                cfg.FANPOINT_CARD_GAMES_MAX,
+                cfg.FANPOINT_CARD_ACTIVITY_MAX,
+                cfg.FANPOINT_CARD_BLURB_MAX,
+            ),
+        ),
         file=file,
         view=view,
         persist=True,
@@ -138,7 +188,7 @@ async def open_card_editor(interaction: discord.Interaction) -> None:
 def _seal_shop_items(user_id: int) -> list[seal_mod.SealItem]:
     store = get_store()
     owned = seal_mod.owned_ids(store.user(user_id))
-    return [s for s in seal_mod.list_buyable_seals() if s.id not in owned][:25]
+    return [s for s in seal_mod.list_buyable_seals() if s.id not in owned]
 
 
 def _seal_preview_file(seal_id: str) -> discord.File | None:
@@ -160,26 +210,55 @@ def _seal_shop_content(item: seal_mod.SealItem, user_id: int) -> str:
     from fanpoint.points import balance
 
     _monthly, total = balance(get_store(), user_id)
-    theme_bit = f"（{item.theme}）" if item.theme else ""
+    category_bit = f"（{item.category}）" if item.category else ""
     return msg.MSG_CARD_BUY_SEAL_HINT.format(
         label=item.label,
-        theme_bit=theme_bit,
+        category_bit=category_bit,
         price=item.price,
         total=total,
     )
 
 
-async def open_seal_shop(interaction: discord.Interaction) -> None:
-    """未所持シールのプレビュー＋購入 UI（gift_only 除外・§1.2）。"""
+async def open_seal_shop(
+    interaction: discord.Interaction,
+    *,
+    card_state: dict[str, Any] | None = None,
+    member_id: int | None = None,
+    replace: bool = False,
+    page: int = 0,
+) -> None:
+    """未所持シールのプレビュー＋購入 UI（gift_only 除外・§1.2）。
+
+    カード編集から開くときは replace=True で同じ ephemeral を差し替え、
+    「カードに戻る」で所持 Select を再構築する。
+    """
     unowned = _seal_shop_items(interaction.user.id)
     if not unowned:
         await send_ephemeral(interaction, msg.MSG_CARD_SEAL_ALL_OWNED)
         return
-    preview = unowned[0]
-    view = SealShopView(unowned, preview_id=preview.id)
+    chunk, page_n, _pages = _catalog_page(unowned, page)
+    preview = chunk[0] if chunk else unowned[0]
+    view = SealShopView(
+        unowned,
+        preview_id=preview.id,
+        card_state=card_state,
+        member_id=member_id,
+        page=page_n,
+    )
     file = _seal_preview_file(preview.id)
+    content = _seal_shop_content(preview, interaction.user.id)
+    if replace:
+        await edit_original(
+            interaction,
+            persist=True,
+            content=content,
+            embed=None,
+            attachments=[file] if file is not None else [],
+            view=view,
+        )
+        return
     kwargs: dict[str, Any] = {
-        "content": _seal_shop_content(preview, interaction.user.id),
+        "content": content,
         "view": view,
         "persist": True,
     }
@@ -188,9 +267,38 @@ async def open_seal_shop(interaction: discord.Interaction) -> None:
     await send_ephemeral(interaction, **kwargs)
 
 
-async def _refresh_seal_shop(interaction: discord.Interaction, view: "SealShopView") -> None:
+async def restore_card_editor(
+    interaction: discord.Interaction,
+    *,
+    member_id: int,
+    state: dict[str, Any],
+) -> None:
+    """シール／肩書き購入画面からカード編集へ戻す（所持 Select を最新化）。"""
+    member = interaction.guild.get_member(member_id) if interaction.guild else None
+    if member is None and isinstance(interaction.user, discord.Member) and interaction.user.id == member_id:
+        member = interaction.user
+    if member is None:
+        logger.warning("カード復帰: メンバー取得失敗 code=FP-CARD-02")
+        await send_ephemeral(interaction, msg.MSG_ERR_GENERIC.format(code="FP-CARD-02"))
+        return
+    await _refresh(interaction, CardEditorView(member, state))
+
+
+async def _refresh_seal_shop(
+    interaction: discord.Interaction,
+    view: "SealShopView",
+    *,
+    page: int | None = None,
+) -> None:
     items = _seal_shop_items(interaction.user.id)
     if not items:
+        if view.card_state is not None and view.member_id is not None:
+            await restore_card_editor(
+                interaction,
+                member_id=view.member_id,
+                state=view.card_state,
+            )
+            return
         await edit_original(
             interaction,
             persist=True,
@@ -199,13 +307,27 @@ async def _refresh_seal_shop(interaction: discord.Interaction, view: "SealShopVi
             view=None,
         )
         return
-    preview_id = view.preview_id if any(s.id == view.preview_id for s in items) else items[0].id
-    item = next((s for s in items if s.id == preview_id), items[0])
-    new_view = SealShopView(items, preview_id=item.id)
+    page_n = view.page if page is None else int(page)
+    if page is None and view.preview_id and any(s.id == view.preview_id for s in items):
+        idx = next(i for i, s in enumerate(items) if s.id == view.preview_id)
+        page_n = idx // 25
+    chunk, page_n, _pages = _catalog_page(items, page_n)
+    preview_id = (
+        view.preview_id if any(s.id == view.preview_id for s in chunk) else chunk[0].id
+    )
+    item = next((s for s in items if s.id == preview_id), chunk[0])
+    new_view = SealShopView(
+        items,
+        preview_id=item.id,
+        card_state=view.card_state,
+        member_id=view.member_id,
+        page=page_n,
+    )
     file = _seal_preview_file(item.id)
     kwargs: dict[str, Any] = {
         "persist": True,
         "content": _seal_shop_content(item, interaction.user.id),
+        "embed": None,
         "view": new_view,
         "attachments": [file] if file is not None else [],
     }
@@ -223,7 +345,9 @@ async def _refresh(interaction: discord.Interaction, view: CardEditorView) -> No
     try:
         png = await render_for_member(
             member,
-            intro=view.state["intro"],
+            games=view.state.get("games") or "",
+            activity=view.state.get("activity") or "",
+            blurb=view.state.get("blurb") or "",
             bg_id=view.state["bg_id"],
             frame_id=view.state["frame_id"],
             seal_ids=view.state["seal_ids"],
@@ -239,7 +363,15 @@ async def _refresh(interaction: discord.Interaction, view: CardEditorView) -> No
     await edit_original(
         interaction,
         persist=True,
-        content=msg.MSG_CARD_EDITOR.format(price=price, max_intro=cfg.FANPOINT_CARD_INTRO_MAX),
+        content=msg.MSG_CARD_EDITOR.format(
+            price=price,
+            max_field=max(
+                cfg.FANPOINT_CARD_GAMES_MAX,
+                cfg.FANPOINT_CARD_ACTIVITY_MAX,
+                cfg.FANPOINT_CARD_BLURB_MAX,
+            ),
+        ),
+        embed=None,
         attachments=[file],
         view=new_view,
     )
@@ -296,17 +428,64 @@ class _SealSelect(discord.ui.Select["CardEditorView"]):
     def __init__(self, member: discord.Member, state: dict[str, Any]) -> None:
         store = get_store()
         owned = seal_mod.owned_ids(store.user(member.id))
-        selected = set(state.get("seal_ids") or [])
+        # 選択順を維持（set 化しない）
+        selected_ids = [str(x) for x in (state.get("seal_ids") or []) if str(x) in owned]
+        state["seal_ids"] = selected_ids[: cfg.FANPOINT_CARD_SEAL_MAX]
+        selected = set(selected_ids)
+        by_id = {s.id: s for s in seal_mod.list_seals() if s.id in owned}
+        selected_items: list[seal_mod.SealItem] = []
+        for sid in selected_ids:
+            item = by_id.get(sid)
+            if item is not None:
+                selected_items.append(item)
+        others = [
+            item
+            for item in seal_mod.list_seals()
+            if item.id in owned and item.id not in selected
+        ]
+        # 選択中は常に載せ、残り枠で未選択をページ分割（送り用に最大2枠）
+        page = int(state.get("seal_page") or 0)
+        nav_slots = 0
+        pages = 1
+        chunk: list[seal_mod.SealItem] = []
+        page_n = 0
+        for _ in range(2):
+            room = max(1, 25 - len(selected_items) - nav_slots)
+            chunk, page_n, pages = _catalog_page(others, page, size=room)
+            nav_slots = 2 if pages > 1 else 0
+        state["seal_page"] = page_n
         opts: list[discord.SelectOption] = []
-        # 所持分を優先（gift_only 付与分がカタログ末尾でも落ちないように）
-        owned_items = [s for s in seal_mod.list_seals() if s.id in owned][:25]
-        for item in owned_items:
+        for item in selected_items:
             opts.append(
                 discord.SelectOption(
                     label=item.label[:100],
                     value=item.id,
-                    description=(item.theme or "")[:100] or None,
-                    default=item.id in selected,
+                    description=(item.category or "")[:100] or None,
+                    default=True,
+                )
+            )
+        for item in chunk:
+            opts.append(
+                discord.SelectOption(
+                    label=item.label[:100],
+                    value=item.id,
+                    description=(item.category or "")[:100] or None,
+                    default=False,
+                )
+            )
+        if pages > 1:
+            opts.append(
+                discord.SelectOption(
+                    label="◀ 前のページ",
+                    value=_PAGE_PREV,
+                    default=False,
+                )
+            )
+            opts.append(
+                discord.SelectOption(
+                    label="次のページ ▶",
+                    value=_PAGE_NEXT,
+                    default=False,
                 )
             )
         if not opts:
@@ -326,12 +505,16 @@ class _SealSelect(discord.ui.Select["CardEditorView"]):
                 disabled=True,
             )
             return
-        max_v = min(cfg.FANPOINT_CARD_SEAL_MAX, len(opts))
+        # 最大装備＋ページ送り1つを同時に選べるようにする
+        max_v = min(len(opts), int(cfg.FANPOINT_CARD_SEAL_MAX) + (1 if pages > 1 else 0))
+        ph = msg.MSG_CARD_SEAL_PLACEHOLDER
+        if pages > 1:
+            ph = f"{ph}（{page_n + 1}/{pages}）"
         super().__init__(
-            placeholder=msg.MSG_CARD_SEAL_PLACEHOLDER,
-            options=opts,
+            placeholder=ph[:150],
+            options=opts[:25],
             min_values=0,
-            max_values=max_v,
+            max_values=max(1, max_v),
             row=2,
         )
 
@@ -339,29 +522,96 @@ class _SealSelect(discord.ui.Select["CardEditorView"]):
         if not await ack_component(interaction):
             return
         assert self.view is not None
-        vals = [v for v in self.values if v != "__empty__"]
-        self.view.state["seal_ids"] = vals[: cfg.FANPOINT_CARD_SEAL_MAX]
+        raw = list(self.values)
+        page = int(self.view.state.get("seal_page") or 0)
+        if _PAGE_PREV in raw:
+            self.view.state["seal_page"] = max(0, page - 1)
+            await _refresh(interaction, self.view)
+            return
+        if _PAGE_NEXT in raw:
+            self.view.state["seal_page"] = page + 1
+            await _refresh(interaction, self.view)
+            return
+        vals = [v for v in raw if v not in ("__empty__", _PAGE_PREV, _PAGE_NEXT)]
+        prev = list(self.view.state.get("seal_ids") or [])
+        self.view.state["seal_ids"] = _merge_select_order(
+            prev, vals, max_n=int(cfg.FANPOINT_CARD_SEAL_MAX)
+        )
         await _refresh(interaction, self.view)
 
 
 class _ShoulderSelect(discord.ui.Select["CardEditorView"]):
     def __init__(self, member: discord.Member, state: dict[str, Any]) -> None:
         store = get_store()
-        owned = shop_shoulders.owned_ids(store.user(member.id))
-        selected = {int(x) for x in (state.get("shoulder_ids") or [])}
+        shop_shoulders.purge_expired(store, member.id, save=True)
+        user = store.user(member.id)
+        # 常設＋有効な1週間（カードチップは期間中も選べる）
+        eligible = shop_shoulders.owned_ids(user) | set(
+            shop_shoulders.rental_expires_map(user)
+        )
+        # 選択順を維持（set→list で並べ替えない）
+        selected_ids = [
+            int(x) for x in (state.get("shoulder_ids") or []) if int(x) in eligible
+        ][: cfg.FANPOINT_CARD_SHOULDER_MAX]
+        state["shoulder_ids"] = selected_ids
+        selected = set(selected_ids)
+        by_id = {
+            item.role_id: item
+            for item in shop_shoulders.shoulder_items()
+            if item.role_id in eligible
+        }
+        selected_items: list = []
+        for rid in selected_ids:
+            item = by_id.get(rid)
+            if item is not None:
+                selected_items.append(item)
+        others = [
+            item
+            for item in shop_shoulders.shoulder_items()
+            if item.role_id in eligible and item.role_id not in selected
+        ]
+        page = int(state.get("shoulder_page") or 0)
+        nav_slots = 0
+        pages = 1
+        chunk = []
+        page_n = 0
+        for _ in range(2):
+            room = max(1, 25 - len(selected_items) - nav_slots)
+            chunk, page_n, pages = _catalog_page(others, page, size=room)
+            nav_slots = 2 if pages > 1 else 0
+        state["shoulder_page"] = page_n
         opts: list[discord.SelectOption] = []
-        for item in shop_shoulders.shoulder_items():
-            if item.role_id not in owned:
-                continue
+        for item in selected_items:
             opts.append(
                 discord.SelectOption(
                     label=item.label[:100],
                     value=str(item.role_id),
-                    default=item.role_id in selected,
+                    default=True,
                 )
             )
-            if len(opts) >= 25:
-                break
+        for item in chunk:
+            opts.append(
+                discord.SelectOption(
+                    label=item.label[:100],
+                    value=str(item.role_id),
+                    default=False,
+                )
+            )
+        if pages > 1:
+            opts.append(
+                discord.SelectOption(
+                    label="◀ 前のページ",
+                    value=_PAGE_PREV,
+                    default=False,
+                )
+            )
+            opts.append(
+                discord.SelectOption(
+                    label="次のページ ▶",
+                    value=_PAGE_NEXT,
+                    default=False,
+                )
+            )
         if not opts:
             opts = [
                 discord.SelectOption(
@@ -378,12 +628,17 @@ class _ShoulderSelect(discord.ui.Select["CardEditorView"]):
                 disabled=True,
             )
             return
-        max_v = min(cfg.FANPOINT_CARD_SHOULDER_MAX, len(opts))
+        max_v = min(
+            len(opts), int(cfg.FANPOINT_CARD_SHOULDER_MAX) + (1 if pages > 1 else 0)
+        )
+        ph = msg.MSG_CARD_SHOULDER_PLACEHOLDER
+        if pages > 1:
+            ph = f"{ph}（{page_n + 1}/{pages}）"
         super().__init__(
-            placeholder=msg.MSG_CARD_SHOULDER_PLACEHOLDER,
-            options=opts,
+            placeholder=ph[:150],
+            options=opts[:25],
             min_values=0,
-            max_values=max_v,
+            max_values=max(1, max_v),
             row=3,
         )
 
@@ -391,8 +646,25 @@ class _ShoulderSelect(discord.ui.Select["CardEditorView"]):
         if not await ack_component(interaction):
             return
         assert self.view is not None
-        ids = [int(v) for v in self.values if v != "0"]
-        self.view.state["shoulder_ids"] = ids[: cfg.FANPOINT_CARD_SHOULDER_MAX]
+        raw = list(self.values)
+        page = int(self.view.state.get("shoulder_page") or 0)
+        if _PAGE_PREV in raw:
+            self.view.state["shoulder_page"] = max(0, page - 1)
+            await _refresh(interaction, self.view)
+            return
+        if _PAGE_NEXT in raw:
+            self.view.state["shoulder_page"] = page + 1
+            await _refresh(interaction, self.view)
+            return
+        ids = [
+            int(v)
+            for v in raw
+            if v not in ("0", _PAGE_PREV, _PAGE_NEXT)
+        ]
+        prev = [int(x) for x in (self.view.state.get("shoulder_ids") or [])]
+        self.view.state["shoulder_ids"] = _merge_select_order(
+            prev, ids, max_n=int(cfg.FANPOINT_CARD_SHOULDER_MAX)
+        )
         await _refresh(interaction, self.view)
 
 
@@ -413,20 +685,49 @@ class _IntroModal(discord.ui.Modal):
     def __init__(self, view: CardEditorView) -> None:
         super().__init__(title=msg.MSG_CARD_MODAL_TITLE)
         self.editor = view
-        max_intro = int(cfg.FANPOINT_CARD_INTRO_MAX)
-        self.intro = discord.ui.TextInput(
-            label=msg.MSG_CARD_MODAL_LABEL.format(max_intro=max_intro),
-            style=discord.TextStyle.paragraph,
-            max_length=max_intro,
+        g_max = int(cfg.FANPOINT_CARD_GAMES_MAX)
+        a_max = int(cfg.FANPOINT_CARD_ACTIVITY_MAX)
+        b_max = int(cfg.FANPOINT_CARD_BLURB_MAX)
+        self.games = discord.ui.TextInput(
+            label=msg.MSG_CARD_MODAL_GAMES_LABEL.format(max=g_max),
+            style=discord.TextStyle.short,
+            max_length=g_max,
             required=False,
-            default=(view.state.get("intro") or "")[:max_intro],
+            default=(view.state.get("games") or "")[:g_max],
+            placeholder=msg.MSG_CARD_MODAL_GAMES_PH,
         )
-        self.add_item(self.intro)
+        self.activity = discord.ui.TextInput(
+            label=msg.MSG_CARD_MODAL_ACTIVITY_LABEL.format(max=a_max),
+            style=discord.TextStyle.short,
+            max_length=a_max,
+            required=False,
+            default=(view.state.get("activity") or "")[:a_max],
+            placeholder=msg.MSG_CARD_MODAL_ACTIVITY_PH,
+        )
+        self.blurb = discord.ui.TextInput(
+            label=msg.MSG_CARD_MODAL_BLURB_LABEL.format(max=b_max),
+            style=discord.TextStyle.short,
+            max_length=b_max,
+            required=False,
+            default=(view.state.get("blurb") or "")[:b_max],
+            placeholder=msg.MSG_CARD_MODAL_BLURB_PH,
+        )
+        self.add_item(self.games)
+        self.add_item(self.activity)
+        self.add_item(self.blurb)
 
     async def on_submit(self, interaction: discord.Interaction) -> None:
         if not await ack_component(interaction):
             return
-        self.editor.state["intro"] = str(self.intro.value or "")[: int(cfg.FANPOINT_CARD_INTRO_MAX)]
+        self.editor.state["games"] = str(self.games.value or "")[
+            : int(cfg.FANPOINT_CARD_GAMES_MAX)
+        ]
+        self.editor.state["activity"] = str(self.activity.value or "")[
+            : int(cfg.FANPOINT_CARD_ACTIVITY_MAX)
+        ]
+        self.editor.state["blurb"] = str(self.blurb.value or "")[
+            : int(cfg.FANPOINT_CARD_BLURB_MAX)
+        ]
         await _refresh(interaction, self.editor)
 
 
@@ -441,37 +742,114 @@ class _BuySealButton(discord.ui.Button["CardEditorView"]):
     async def callback(self, interaction: discord.Interaction) -> None:
         if not await ack_component(interaction):
             return
-        await open_seal_shop(interaction)
+        assert self.view is not None
+        await open_seal_shop(
+            interaction,
+            card_state=self.view.state,
+            member_id=self.view.member_id,
+            replace=True,
+        )
+
+
+class _BuyShoulderButton(discord.ui.Button["CardEditorView"]):
+    def __init__(self) -> None:
+        super().__init__(
+            label=msg.MSG_CARD_BTN_BUY_SHOULDER,
+            style=discord.ButtonStyle.primary,
+            row=4,
+        )
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        if not await ack_component(interaction):
+            return
+        assert self.view is not None
+        member = interaction.guild.get_member(self.view.member_id) if interaction.guild else None
+        if member is None and isinstance(interaction.user, discord.Member):
+            member = interaction.user
+        if member is None:
+            logger.warning("肩書き購入: メンバー取得失敗 code=FP-CARD-02")
+            await send_ephemeral(interaction, msg.MSG_ERR_GENERIC.format(code="FP-CARD-02"))
+            return
+        from fanpoint.views import open_shoulder_for_card
+
+        try:
+            await open_shoulder_for_card(
+                interaction,
+                card_state=self.view.state,
+                member=member,
+            )
+        except Exception:
+            logger.exception("カードからの肩書き表示に失敗しました code=FP-SHOULDER-UI-01")
+            await send_ephemeral(interaction, msg.MSG_ERR_GENERIC.format(code="FP-SHOULDER-UI-01"))
 
 
 class SealShopView(discord.ui.View):
     """シール購入: セレクトでプレビュー、ボタンで確定（§1.2）。"""
 
-    def __init__(self, items: list[seal_mod.SealItem], *, preview_id: str) -> None:
+    def __init__(
+        self,
+        items: list[seal_mod.SealItem],
+        *,
+        preview_id: str,
+        card_state: dict[str, Any] | None = None,
+        member_id: int | None = None,
+        page: int = 0,
+    ) -> None:
         super().__init__(timeout=600)
         self.items = items
         self.preview_id = preview_id
-        self.add_item(_SealShopSelect(items, preview_id=preview_id))
+        self.card_state = card_state
+        self.member_id = member_id
+        chunk, page_n, pages = _catalog_page(items, page)
+        self.page = page_n
+        self.add_item(
+            _SealShopSelect(
+                chunk,
+                preview_id=preview_id,
+                page=page_n,
+                pages=pages,
+            )
+        )
         self.add_item(_SealShopConfirmButton())
+        if card_state is not None and member_id is not None:
+            self.add_item(_SealShopBackButton())
+        if pages > 1:
+            self.add_item(
+                _SealShopPageButton(delta=-1, page=page_n, pages=pages)
+            )
+            self.add_item(
+                _SealShopPageButton(delta=1, page=page_n, pages=pages)
+            )
 
 
 class _SealShopSelect(discord.ui.Select["SealShopView"]):
-    def __init__(self, items: list[seal_mod.SealItem], *, preview_id: str) -> None:
+    def __init__(
+        self,
+        items: list[seal_mod.SealItem],
+        *,
+        preview_id: str,
+        page: int = 0,
+        pages: int = 1,
+    ) -> None:
         opts = [
             discord.SelectOption(
                 label=f"{it.label}（{it.price} Pt）"[:100],
                 value=it.id,
-                description=(it.theme or "")[:100] or None,
+                description=(it.category or "")[:100] or None,
                 default=it.id == preview_id,
             )
             for it in items
         ]
+        ph = msg.MSG_CARD_BUY_SEAL_PLACEHOLDER
+        if pages > 1:
+            ph = f"{ph}（{page + 1}/{pages}）"
         super().__init__(
-            placeholder=msg.MSG_CARD_BUY_SEAL_PLACEHOLDER,
+            placeholder=ph[:150],
             options=opts,
             min_values=1,
             max_values=1,
             row=0,
+            custom_id=CUSTOM_SEAL_SHOP_SELECT,
         )
 
     async def callback(self, interaction: discord.Interaction) -> None:
@@ -484,6 +862,30 @@ class _SealShopSelect(discord.ui.Select["SealShopView"]):
             await send_ephemeral(interaction, msg.MSG_CARD_SEAL_PREVIEW_FAIL)
             return
         await _refresh_seal_shop(interaction, self.view)
+
+
+class _SealShopPageButton(discord.ui.Button["SealShopView"]):
+    def __init__(self, *, delta: int, page: int, pages: int) -> None:
+        going_prev = delta < 0
+        super().__init__(
+            label=msg.MSG_BTN_PET_PREV if going_prev else msg.MSG_BTN_PET_NEXT,
+            style=discord.ButtonStyle.secondary,
+            row=2,
+            custom_id=CUSTOM_SEAL_SHOP_PREV if going_prev else CUSTOM_SEAL_SHOP_NEXT,
+            disabled=(page <= 0) if going_prev else (page >= pages - 1),
+        )
+        self.delta = delta
+        self.page = page
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        if not await ack_component(interaction):
+            return
+        assert self.view is not None
+        await _refresh_seal_shop(
+            interaction,
+            self.view,
+            page=self.page + self.delta,
+        )
 
 
 class _SealShopConfirmButton(discord.ui.Button["SealShopView"]):
@@ -516,16 +918,30 @@ class _SealShopConfirmButton(discord.ui.Button["SealShopView"]):
                 await send_ephemeral(interaction, msg.MSG_ERR_GENERIC.format(code="FP-CARD-SEAL-01"))
             return
         item = seal_mod.get_seal(sid)
+        if self.view.card_state is not None:
+            seals = list(self.view.card_state.get("seal_ids") or [])
+            if sid not in seals and len(seals) < int(cfg.FANPOINT_CARD_SEAL_MAX):
+                seals.append(sid)
+                self.view.card_state["seal_ids"] = seals
         await send_ephemeral(
             interaction,
-            msg.MSG_CARD_SEAL_BOUGHT.format(label=item.label if item else sid, price=item.price if item else 0),
+            msg.MSG_CARD_SEAL_BOUGHT.format(
+                label=item.label if item else sid,
+                price=item.price if item else 0,
+            ),
             persist=True,
         )
-        # 購入 UI（コンポーネント付きメッセージ）を残り一覧へ更新
+        # 購入 UI（コンポーネント付きメッセージ）を残り一覧へ更新／カードへ復帰
         remain = _seal_shop_items(interaction.user.id)
         if remain:
             self.view.preview_id = remain[0].id
             await _refresh_seal_shop(interaction, self.view)
+        elif self.view.card_state is not None and self.view.member_id is not None:
+            await restore_card_editor(
+                interaction,
+                member_id=self.view.member_id,
+                state=self.view.card_state,
+            )
         else:
             await edit_original(
                 interaction,
@@ -534,6 +950,27 @@ class _SealShopConfirmButton(discord.ui.Button["SealShopView"]):
                 attachments=[],
                 view=None,
             )
+
+
+class _SealShopBackButton(discord.ui.Button["SealShopView"]):
+    def __init__(self) -> None:
+        super().__init__(
+            label=msg.MSG_CARD_BTN_BACK,
+            style=discord.ButtonStyle.secondary,
+            row=1,
+        )
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        if not await ack_component(interaction):
+            return
+        assert self.view is not None
+        if self.view.card_state is None or self.view.member_id is None:
+            return
+        await restore_card_editor(
+            interaction,
+            member_id=self.view.member_id,
+            state=self.view.card_state,
+        )
 
 
 class _PostButton(discord.ui.Button["CardEditorView"]):
@@ -575,7 +1012,9 @@ class _PostButton(discord.ui.Button["CardEditorView"]):
         ok, _code = card.confirm_and_save(
             store,
             member.id,
-            intro=self.view.state.get("intro") or "",
+            games=self.view.state.get("games") or "",
+            activity=self.view.state.get("activity") or "",
+            blurb=self.view.state.get("blurb") or "",
             bg_id=self.view.state.get("bg_id") or card.BG_NONE,
             frame_id=self.view.state.get("frame_id") or card.FRAME_NONE,
             seal_ids=list(self.view.state.get("seal_ids") or []),
@@ -588,7 +1027,9 @@ class _PostButton(discord.ui.Button["CardEditorView"]):
         try:
             png = await render_for_member(
                 member,
-                intro=self.view.state["intro"],
+                games=self.view.state.get("games") or "",
+                activity=self.view.state.get("activity") or "",
+                blurb=self.view.state.get("blurb") or "",
                 bg_id=self.view.state["bg_id"],
                 frame_id=self.view.state["frame_id"],
                 seal_ids=self.view.state["seal_ids"],

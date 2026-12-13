@@ -8,6 +8,8 @@
 | コード | 意味 |
 |---|---|
 | FP-STORE-01 | fanpoint.json 読込失敗（空で続行） |
+| FP-STORE-02 | fanpoint.json の遅延保存／終了時 flush 失敗 |
+| FP-LEDGER-PRUNE-01 | 加点帳簿（ledger／credits）掃除失敗 |
 | FP-SHOP-CATALOG-01 | ショップカタログ読込失敗 |
 | FP-SHOP-MIGRATE-01 | env→カタログ移行失敗 |
 | FP-SHOP-ENV-01 | ショップCH未設定／取得失敗 |
@@ -40,23 +42,24 @@
 | FP-POLL-IMPORT-01 | アンケート一括投入の形式不正・空（txt／json） |
 | FP-POLL-IMPORT-02 | アンケート一括投入のサイズ／件数上限超過 |
 | FP-POLL-IMPORT-03 | アンケート一括投入の添付読み取り失敗 |
+| FP-POLL-NEXT-01 | `poll next` の No がプール範囲外 |
 | FP-RANK-PERM-01 | ランキング設置前の Bot チャンネル権限不足 |
 | FP-PET-GACHA-01 / ALBUM-01 | ガチャ／所持一覧の処理失敗 |
 | FP-PET-FILE-01/02 | ガチャ当選／所持一覧の画像ファイル欠落 |
 | FP-PET-INDEX-01 / SCAN-01/02 / ADD-01 ほか | ペット管理・index |
-| FP-ART-GACHA-01 / ALBUM-01 | 絵ガチャ／絵所持一覧の処理失敗 |
-| FP-ART-FILE-01/02 | 絵ガチャ当選／絵所持一覧の画像ファイル欠落 |
-| FP-ART-INDEX-01 / SCAN-01/02 / ADD-01 ほか | 絵ガチャ管理・index |
-| FP-ART-SUBMIT-ENV-01 | 絵募集の審査CH未設定または取得失敗 |
-| FP-ART-SUBMIT-01 | 絵募集の受付・審査投稿失敗 |
-| FP-ART-SUBMIT-FILE-01 | 絵募集の添付が空／非対応／展開失敗 |
+| FP-ART-GACHA-01 / ALBUM-01 | 作品ガチャ／作品所持一覧の処理失敗 |
+| FP-ART-FILE-01/02 | 作品ガチャ当選／作品所持一覧の画像ファイル欠落 |
+| FP-ART-INDEX-01 / SCAN-01/02 / ADD-01 ほか | 作品ガチャ管理・index |
+| FP-ART-SUBMIT-ENV-01 | 作品募集の審査CH未設定または取得失敗 |
+| FP-ART-SUBMIT-01 | 作品募集の受付・審査投稿失敗 |
+| FP-ART-SUBMIT-FILE-01 | 作品募集の添付が空／非対応／展開失敗 |
 | FP-ART-SUBMIT-TITLE-01 | 単枚なのにタイトル未入力 |
-| FP-ART-SUBMIT-ACCEPT-01 | 絵募集の採用（待機投入）失敗 |
-| FP-ART-SUBMIT-REJECT-01 | 絵募集の却下処理失敗 |
-| FP-ART-SUBMIT-PERM-01 | 絵募集の採用／却下権限不足 |
-| FP-ART-SUBMIT-GONE-01 | 絵募集が見つからない／処理済み |
-| FP-ART-SUBMIT-CD-01 | 絵募集の再送クールダウン中 |
-| FP-ART-SUBMIT-PREVIEW-01 | 絵募集審査CHの古いプレビュー掃除失敗 |
+| FP-ART-SUBMIT-ACCEPT-01 | 作品募集の採用（待機投入）失敗 |
+| FP-ART-SUBMIT-REJECT-01 | 作品募集の却下処理失敗 |
+| FP-ART-SUBMIT-PERM-01 | 作品募集の採用／却下／submit-show 権限不足 |
+| FP-ART-SUBMIT-GONE-01 | 作品募集が見つからない／処理済み |
+| FP-ART-SUBMIT-CD-01 | 作品募集の再送クールダウン中 |
+| FP-ART-SUBMIT-PREVIEW-01 | 作品募集審査CHの古いプレビュー掃除失敗 |
 | FP-CARD-01/02/03 | カード編集／再描画／投稿で Member 取得失敗 |
 | FP-CARD-UI-01 / SEAL-UI-01 | カード／シール画面の表示失敗 |
 | FP-CARD-SEAL-01 | シール購入処理失敗 |
@@ -74,8 +77,12 @@
 | FP-DEBUG-01 | 開発用コマンドが無効（ALLOW_DEBUG 未設定） |
 | FP-DEBUG-EXPLAIN-01 | explain で user／message_id 未指定 |
 | FP-DEBUG-EXPLAIN-02 | explain でメッセージ取得失敗または ID 不正 |
+| FP-LAUNCH-01 | 本番切替ジョブ（履歴／reset／プール削除／inbox／パネル）の失敗 |
+| FP-LAUNCH-02 | `FANPOINT_LAUNCH_AT` の日時形式不正 |
+| FP-LAUNCH-03 | debug `run-launch-cutover` で confirm 未指定 |
 | FP-POLL-CLOSE-02 | 手動締め時に進行中アンケートなし |
 | FP-POLL-IMPORT-01/02/03 | 一括投入（形式・上限・読取）。上表ファンポイント節も参照 |
+| FP-POLL-NEXT-01 | `poll next` の No 範囲外 |
 | FP-SEAL-TAKE-01 | シール回収でシール未検出（旧 UNGIFT-01） |
 | FP-Q-ENV-01 | 質問箱／運営／公開CH未設定または取得失敗 |
 | FP-Q-SETUP-01 | 質問箱パネル設置失敗 |
@@ -85,13 +92,15 @@
 | FP-Q-NAME-01 | 表示名が長すぎる（32超） |
 | FP-Q-EMPTY-01 | 質問本文が空 |
 | FP-Q-STAFF-01 | 運営CHへの投稿失敗（残Ptは戻す） |
+| FP-Q-DM-ENV-01 | ファンレター／コラボ届け先ユーザー未設定 |
+| FP-Q-DM-01 | おしーそへのDM配達失敗（日上限は消費しない／有料は返金） |
 | FP-Q-ANSWER-01 | 回答処理失敗 |
 | FP-Q-REJECT-01 | 却下処理失敗 |
 | FP-Q-PERM-01 | 回答／却下の権限不足（人側） |
 | FP-Q-PERM-02 | 質問箱パネル設置前の Bot チャンネル権限不足 |
 | FP-Q-PERM-03 | 質問送信前のスタッフCHへの Bot 投稿権限不足 |
 | FP-Q-PERM-04 | 回答公開前の公開CHへの Bot 投稿権限不足 |
-| FP-ART-SUBMIT-PERM-02 | 絵募集審査CHへの Bot 投稿／添付権限不足 |
+| FP-ART-SUBMIT-PERM-02 | 作品募集審査CHへの Bot 投稿／添付権限不足 |
 | FP-Q-GONE-01 | 質問が見つからない／処理済み |
 
 
@@ -114,7 +123,8 @@
 | GR-ENV-01 | やってるゲームCH未設定／取得失敗 |
 | GR-ENV-02 | GAMEROLE_ITEMS が空 |
 | GR-PANEL-01 | パネル未設置 |
-| GR-PANEL-02 | パネル投稿失敗 |
+| GR-PANEL-02 | パネル投稿／編集失敗（既存は再投稿せずリアクション維持） |
+| FP-STOCK-PERM-01 | 在庫残りわずか通知前の Bot チャンネル権限不足 |
 | GR-STORE-01 | gamerole.json 読込失敗 |
 | GR-REACT-01/02 | setup／sync の絵文字付け失敗 |
 | GR-STRIP-01 | strip で confirm 不足 |
@@ -145,6 +155,8 @@
 | コード | 意味 |
 |---|---|
 | FC-PERM-01 | コードCHへの Bot 投稿権限不足（定期・手動チェックの事前警告） |
+| FC-PERM-02 | 追加通知のロールメンション権限不足（`mention_everyone`。メンションなしで続行） |
+| FC-ROLE-01 | 追加通知用ゲームロールを解決できない／ギルドに無い（メンションなしで続行） |
 | FC-CHECK-01 | 手動チェック失敗 |
 | FC-STATUS-01 | status 表示失敗 |
 | FC-CODES-01 | codes 表示失敗 |

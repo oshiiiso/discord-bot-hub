@@ -58,14 +58,22 @@ def _item_by_emoji(emoji: discord.PartialEmoji | discord.Emoji | str) -> GameIte
 
 def _build_panel_content(items: tuple[GameItem, ...]) -> str:
     lines = [
-        f"**{msg.MSG_PANEL_TITLE}**",
+        msg.MSG_PANEL_TITLE,
         "",
         msg.MSG_PANEL_INTRO,
         "",
+        msg.MSG_PANEL_SECTION_LIST,
     ]
     for item in items:
-        lines.append(f"{item.emoji} {item.label}")
-    lines.extend(["", msg.MSG_PANEL_FOOTER])
+        lines.append(f"{item.emoji} **{item.label}**")
+    lines.extend(
+        [
+            "",
+            msg.MSG_PANEL_SECTION_RULES,
+            f"・{msg.MSG_PANEL_RULE_HIDE}",
+            f"・{msg.MSG_PANEL_RULE_RECRUIT}",
+        ]
+    )
     return "\n".join(lines)
 
 
@@ -128,15 +136,34 @@ class GameroleCog(commands.Cog):
                 False,
                 f"権限不足 {format_perm_labels(missing)}（`GR-BOT-PERM-02`）",
             )
+        content = _build_panel_content(items)
         old_id = self.store.panel_message_id()
+        old: discord.Message | None = None
         if old_id:
             try:
-                old = await channel.fetch_message(old_id)
-                await old.delete()
+                old = await channel.fetch_message(int(old_id))
             except discord.HTTPException:
-                pass
+                old = None
+        # 既存リアクションを残すため、設置済みなら content の edit のみ（再投稿しない）
+        if old is not None:
+            try:
+                await old.edit(content=content)
+            except discord.HTTPException as e:
+                logger.warning(
+                    "やってるゲームパネル edit失敗 old=%s err=%s code=GR-PANEL-02",
+                    old.id,
+                    e,
+                )
+                return SetupResult(
+                    "gamerole",
+                    False,
+                    "編集失敗（リアクション維持のため再投稿しない・`GR-PANEL-02`）",
+                )
+            self.store.set_panel(message_id=old.id, channel_id=channel.id)
+            return SetupResult("gamerole", True, f"#{channel.name}（編集のみ）")
+
         try:
-            sent = await channel.send(_build_panel_content(items))
+            sent = await channel.send(content)
         except discord.HTTPException as e:
             logger.warning("パネル投稿失敗 err=%s code=GR-PANEL-02", e)
             return SetupResult("gamerole", False, "投稿失敗（`GR-PANEL-02`）")
@@ -144,7 +171,11 @@ class GameroleCog(commands.Cog):
             try:
                 await sent.add_reaction(item.emoji)
             except discord.HTTPException as e:
-                logger.warning("絵文字先付け失敗 emoji=%s err=%s code=GR-REACT-01", item.emoji, e)
+                logger.warning(
+                    "絵文字先付け失敗 emoji=%s err=%s code=GR-REACT-01",
+                    item.emoji,
+                    e,
+                )
         self.store.set_panel(message_id=sent.id, channel_id=channel.id)
         return SetupResult("gamerole", True, f"#{channel.name}")
 

@@ -98,6 +98,9 @@ def grant_all(
     if not isinstance(pc, dict):
         user["profile_card"] = {
             "created": True,
+            "games": "debug",
+            "activity": "いつでも",
+            "blurb": "debug grant-all",
             "intro": "debug grant-all",
             "bg_id": card.BG_NONE,
             "frame_id": card.FRAME_NONE,
@@ -107,11 +110,14 @@ def grant_all(
         card_touched = True
     elif not pc.get("created"):
         pc["created"] = True
-        if not pc.get("intro"):
+        if not pc.get("blurb") and not pc.get("intro"):
+            pc["blurb"] = "debug grant-all"
             pc["intro"] = "debug grant-all"
+        pc.setdefault("games", pc.get("games") or "debug")
+        pc.setdefault("activity", pc.get("activity") or "いつでも")
         card_touched = True
 
-    store.save()
+    store.save(flush=True)
     summary = {
         "user_id": user_id,
         "monthly": int(user["monthly"]),
@@ -140,7 +146,7 @@ def clear_omikuji(store: FanpointStore, user_id: int) -> None:
     user.pop("omikuji_pts", None)
     user.pop("omikuji_rank", None)
     user.pop("omikuji_text", None)
-    store.save()
+    store.save(flush=True)
     logger.info("debug clear-omikuji user=%s", user_id)
 
 
@@ -149,7 +155,7 @@ def clear_daily(store: FanpointStore, user_id: int) -> None:
     """日次キャップをクリア（翌日付与枠を即使えるようにする）。"""
     user = store.user(user_id)
     user.pop("daily", None)
-    store.save()
+    store.save(flush=True)
     logger.info("debug clear-daily user=%s", user_id)
 
 
@@ -169,16 +175,16 @@ def clear_question_cooldown(store: FanpointStore, user_id: int) -> None:
     """質問箱の再送クールダウンを解除。"""
     user = store.user(user_id)
     user.pop("question_last_at", None)
-    store.save()
+    store.save(flush=True)
     logger.info("debug clear-question-cooldown user=%s", user_id)
 
 
 def clear_question_free(store: FanpointStore, user_id: int) -> None:
-    """質問箱の初回無料消化フラグを戻す（CD は触らない）。"""
+    """旧・質問初回無料フラグを消す（現行は毎回課金。CD は触らない）。"""
     user = store.user(user_id)
     user["question_used_free"] = False
-    store.save()
-    logger.info("debug clear-question-free user=%s", user_id)
+    store.save(flush=True)
+    logger.info("debug clear-question-free user=%s（legacy）", user_id)
 
 
 def grant_balance(
@@ -199,7 +205,7 @@ def grant_balance(
     if mode == "floor":
         if before < amt:
             user["balance"] = amt
-            store.save()
+            store.save(flush=True)
         after = int(user.get("balance") or 0)
     else:
         credit_balance(store, user_id, amt, save=True)

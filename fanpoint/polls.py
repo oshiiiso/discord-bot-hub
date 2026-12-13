@@ -19,8 +19,9 @@ from logging_config import get_logger
 logger = get_logger(__name__)
 
 _BAR_WIDTH = 10
-POLL_IMPORT_MAX_BYTES = 256 * 1024
-POLL_IMPORT_MAX_ITEMS = 500
+POLL_IMPORT_MAX_BYTES = 512 * 1024
+POLL_IMPORT_MAX_ITEMS = 2000
+POLL_LIST_PAGE_SIZE = 20
 
 
 class PollImportError(Exception):
@@ -213,8 +214,26 @@ def parse_poll_file(filename: str, raw: bytes | str) -> list[dict[str, str]]:
     return items
 
 
+def _as_poll_item(raw: Any) -> dict[str, str] | None:
+    if not isinstance(raw, dict):
+        return None
+    q = str(raw.get("question") or "").strip()
+    a = str(raw.get("option_a") or "").strip()
+    b = str(raw.get("option_b") or "").strip()
+    if not (q and a and b):
+        return None
+    return {"question": q, "option_a": a, "option_b": b}
+
+
+def get_forced_next(store: FanpointStore) -> dict[str, str] | None:
+    return _as_poll_item(store.data.get("poll_next"))
+
+
 def pool_count(store: FanpointStore) -> int:
-    return len(store.data.get("poll_pool") or [])
+    n = len(store.data.get("poll_pool") or [])
+    if get_forced_next(store) is not None:
+        n += 1
+    return n
 
 
 def pop_random(store: FanpointStore) -> dict[str, str] | None:
@@ -225,6 +244,62 @@ def pop_random(store: FanpointStore) -> dict[str, str] | None:
     item = pool.pop(idx)
     store.save()
     return item
+
+
+def pop_for_post(store: FanpointStore) -> dict[str, str] | None:
+    """次出題予約があればそれを、なければプールからランダムに取り出す。"""
+    forced = get_forced_next(store)
+    if forced is not None:
+        store.data["poll_next"] = None
+        store.save()
+        return forced
+    return pop_random(store)
+
+
+def set_forced_next(store: FanpointStore, no: int) -> dict[str, str] | None:
+    """list の No（1始まり）を次出題に予約。範囲外は None。
+
+    既に予約がある場合はプール末尾へ戻してから差し替える。
+    """
+    pool: list[Any] = store.data.setdefault("poll_pool", [])
+    idx = int(no) - 1
+    if idx < 0 or idx >= len(pool):
+        return None
+    raw = pool.pop(idx)
+    item = _as_poll_item(raw)
+    if item is None:
+        pool.insert(idx, raw)
+        return None
+    prev = get_forced_next(store)
+    if prev is not None:
+        pool.append(prev)
+    store.data["poll_next"] = item
+    store.save()
+    return item
+
+
+def format_pool_page(
+    store: FanpointStore,
+    *,
+    page: int = 1,
+) -> tuple[str, int, int, int]:
+    """No 付き一覧の1ページ。戻り値: preview, pool件数, page(1始まり), pages。
+
+    No はプール内の選択用（出題順ではない）。予約分は含まない。
+    """
+    pool: list[Any] = list(store.data.get("poll_pool") or [])
+    count = len(pool)
+    if count == 0:
+        return "（空）", 0, 1, 1
+    pages = (count + POLL_LIST_PAGE_SIZE - 1) // POLL_LIST_PAGE_SIZE
+    page = max(1, min(int(page), pages))
+    start = (page - 1) * POLL_LIST_PAGE_SIZE
+    chunk = pool[start : start + POLL_LIST_PAGE_SIZE]
+    lines = [
+        f"{start + i + 1}. {p.get('question') or '—'}"
+        for i, p in enumerate(chunk)
+    ]
+    return "\n".join(lines), count, page, pages
 
 
 def set_active(store: FanpointStore, poll: dict[str, Any] | None) -> None:
@@ -308,6 +383,13 @@ def _bar(pct: int, *, width: int = _BAR_WIDTH) -> str:
     return "█" * filled
 
 
+def format_open_choices_text(active: dict[str, Any]) -> str:
+    """受付中の公開用。集計なしで選択肢名だけ。"""
+    oa = str(active.get("option_a") or "A")
+    ob = str(active.get("option_b") or "B")
+    return msg.MSG_POLL_OPEN_CHOICES.format(option_a=oa, option_b=ob)
+
+
 def format_results_text(active: dict[str, Any]) -> str:
     a, b, pa, pb = tallies(active)
     oa = str(active.get("option_a") or "A")
@@ -316,13 +398,13 @@ def format_results_text(active: dict[str, Any]) -> str:
     if total <= 0:
         return (
             f"{msg.MSG_POLL_EMPTY_VOTES}\n"
-            f"{msg.MSG_POLL_OPTION_LINE_EMPTY.format(emoji=msg.MSG_EMOJI_POLL_A, label=oa)}\n"
-            f"{msg.MSG_POLL_OPTION_LINE_EMPTY.format(emoji=msg.MSG_EMOJI_POLL_B, label=ob)}"
+            f"{msg.MSG_POLL_OPTION_LINE_EMPTY.format(label=oa)}\n"
+            f"{msg.MSG_POLL_OPTION_LINE_EMPTY.format(label=ob)}"
         )
     return (
-        f"{msg.MSG_POLL_OPTION_LINE.format(emoji=msg.MSG_EMOJI_POLL_A, label=oa, bar=_bar(pa), pct=pa, count=a)}\n"
+        f"{msg.MSG_POLL_OPTION_LINE.format(label=oa, bar=_bar(pa), pct=pa, count=a)}\n"
         f"\n"
-        f"{msg.MSG_POLL_OPTION_LINE.format(emoji=msg.MSG_EMOJI_POLL_B, label=ob, bar=_bar(pb), pct=pb, count=b)}"
+        f"{msg.MSG_POLL_OPTION_LINE.format(label=ob, bar=_bar(pb), pct=pb, count=b)}"
     )
 
 
@@ -330,14 +412,17 @@ def format_poll_content(active: dict[str, Any]) -> str:
     """旧 content= 投稿向け（互換）。新規は LayoutView を使う。"""
     q = active.get("question", "")
     pts = int(active.get("points") or FANPOINT_POLL_POINTS)
+    is_closed = bool(active.get("closed"))
     parts = [
         poll_header(active),
         "",
         f"**{q}**",
         "",
-        format_results_text(active),
     ]
-    if not active.get("closed"):
+    if is_closed:
+        parts.append(format_results_text(active))
+    else:
+        parts.append(format_open_choices_text(active))
         parts.extend(["", msg.MSG_POLL_FOOTER.format(pts=pts)])
     return "\n".join(parts)
 

@@ -8,11 +8,14 @@ import re
 import threading
 from copy import deepcopy
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterable
 
 from fanpoint.config import (
     FANPOINT_COLOR_PRICE_DEFAULT,
     FANPOINT_COLOR_RENTAL_PRICE_DEFAULT,
+    FANPOINT_SEAL_PRICE_DEFAULT,
+    FANPOINT_SHOULDER_PRICE_DEFAULT,
+    FANPOINT_SHOULDER_RENTAL_PRICE_DEFAULT,
     FANPOINT_SHOP_CATALOG_PATH,
 )
 from logging_config import get_logger
@@ -45,10 +48,10 @@ def _default_data() -> dict[str, Any]:
 
 
 def item_category(item: dict[str, Any]) -> str:
-    """カテゴリ欄。シールは theme、他は category（あれば）。空は未分類。"""
-    raw = item.get("theme")
+    """カテゴリ欄。空は未分類。シールの旧キー `theme` も読む。"""
+    raw = item.get("category")
     if raw is None or str(raw).strip() == "":
-        raw = item.get("category")
+        raw = item.get("theme")
     return str(raw or "").strip()
 
 
@@ -207,6 +210,29 @@ def allocate_item_id(catalog: ShopCatalog, base: str) -> str:
         if catalog.get(cand) is None:
             return cand
     raise RuntimeError("unique item id exhausted")
+
+
+def allocate_unique_label(
+    existing: Iterable[str],
+    base: str,
+    *,
+    max_len: int = 80,
+) -> str:
+    """表示名の重複を末尾 -2, -3… で避ける（ID と同じ流儀。大小無視）。"""
+    root = (base or "").strip()[:max_len] or "名称なし"
+    taken = {
+        str(x).strip().casefold()
+        for x in existing
+        if str(x).strip()
+    }
+    if root.casefold() not in taken:
+        return root
+    for n in range(2, 10000):
+        suffix = f"-{n}"
+        cand = f"{root[: max(1, max_len - len(suffix))]}{suffix}"
+        if cand.casefold() not in taken:
+            return cand
+    raise RuntimeError("unique label exhausted")
 
 
 def find_by_role_id(catalog: ShopCatalog, *, kind: str, role_id: int) -> dict[str, Any] | None:
@@ -383,7 +409,7 @@ def format_item_line(item: dict[str, Any], *, compact: bool = False) -> str:
         if compact:
             cat_bit = f"／{cat}" if cat else ""
             return f"`{item_id}` {kind_ja} {label}　{price} Pt{cat_bit}{gift}"
-        cat_bit = f"\nテーマ {cat}" if cat else ""
+        cat_bit = f"\nカテゴリ {cat}" if cat else ""
         return f"`{item_id}` {kind_ja} {label}\n{price} Pt{gift}{cat_bit}"
     cat = item_category(item) or ""
     if compact:
@@ -391,4 +417,36 @@ def format_item_line(item: dict[str, Any], *, compact: bool = False) -> str:
         return f"`{item_id}` {kind_ja} {label}　{price} Pt{cat_bit}"
     cat_bit = f"\nカテゴリ {cat}" if cat else ""
     return f"`{item_id}` {kind_ja} {label}\n{price} Pt{cat_bit}"
+
+
+def reprice_to_env_defaults(catalog: ShopCatalog | None = None) -> dict[str, int]:
+    """色・肩書き・シールの値段を現行 env 既定へ一括上書き。戻り値は種別ごとの更新件数。"""
+    cat = catalog or get_catalog()
+    counts = {KIND_COLOR: 0, KIND_SHOULDER: 0, KIND_SEAL: 0}
+    with _lock:
+        for item in cat.items():
+            if not isinstance(item, dict):
+                continue
+            kind = str(item.get("kind") or "")
+            if kind == KIND_COLOR:
+                item["price"] = int(FANPOINT_COLOR_PRICE_DEFAULT)
+                item["rental_price"] = int(FANPOINT_COLOR_RENTAL_PRICE_DEFAULT)
+                counts[KIND_COLOR] += 1
+            elif kind == KIND_SHOULDER:
+                item["price"] = int(FANPOINT_SHOULDER_PRICE_DEFAULT)
+                item["rental_price"] = int(FANPOINT_SHOULDER_RENTAL_PRICE_DEFAULT)
+                counts[KIND_SHOULDER] += 1
+            elif kind == KIND_SEAL:
+                if item.get("gift_only"):
+                    continue
+                item["price"] = int(FANPOINT_SEAL_PRICE_DEFAULT)
+                counts[KIND_SEAL] += 1
+        cat.save()
+    logger.info(
+        "カタログ値段を既定へ一括更新しました color=%s shoulder=%s seal=%s",
+        counts[KIND_COLOR],
+        counts[KIND_SHOULDER],
+        counts[KIND_SEAL],
+    )
+    return counts
 

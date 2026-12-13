@@ -28,7 +28,8 @@
 
 スラッシュ以外の **回答／採用／却下ボタン** は  
 hub 通常管理／`FANPOINT_ADMIN_ROLE_IDS`／`FANPOINT_QUESTION_ANSWER_ROLE_IDS`／`manage_guild`。  
-上位ロールは不要（公開回答・審査の日常作業）。
+上位ロールは不要（公開回答・審査の日常作業）。  
+ファンレター／コラボのおしーそDM上では、届け先ユーザー（`FANPOINT_QUESTION_DM_USER_ID`）も回答／却下可。
 
 ---
 

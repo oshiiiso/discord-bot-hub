@@ -426,36 +426,37 @@ class RecruitCog(commands.Cog):
                 f"権限不足 {format_perm_labels(missing)}（`VC-PANEL-PERM-01`）",
             )
 
-        removed_ids: set[int] = set()
+        candidates: list[discord.Message] = []
+        seen: set[int] = set()
         try:
             pins = await channel.pins()
         except discord.HTTPException:
             pins = []
         for pinned in pins:
-            if is_panel_message(pinned, self.bot.user.id):
-                removed_ids.add(pinned.id)
-                try:
-                    await pinned.unpin()
-                except discord.HTTPException:
-                    pass
-                try:
-                    await pinned.delete()
-                except discord.HTTPException:
-                    pass
+            if is_panel_message(pinned, self.bot.user.id) and pinned.id not in seen:
+                candidates.append(pinned)
+                seen.add(pinned.id)
         try:
             async for old in channel.history(limit=40):
-                if old.id in removed_ids:
+                if old.id in seen:
                     continue
                 if is_panel_message(old, self.bot.user.id):
-                    try:
-                        await old.delete()
-                    except discord.HTTPException:
-                        pass
+                    candidates.append(old)
+                    seen.add(old.id)
         except discord.HTTPException:
             logger.warning("旧パネル掃除の履歴取得に失敗しました channel_id=%s", channel.id)
 
         try:
-            await channel.send(embed=panel_embed(), view=create_room_view())
+            from fanpoint.panel_message import edit_or_repost_embed
+
+            view = create_room_view()
+            await edit_or_repost_embed(
+                channel,
+                candidates=candidates,
+                embed=panel_embed(),
+                view=view,
+            )
+            self.bot.add_view(view)
         except discord.HTTPException:
             logger.exception(
                 "募集パネルの投稿に失敗しました code=VC-PANEL-01 channel_id=%s",
